@@ -6,6 +6,8 @@ services:
       POSTGRES_DB: veribot
       POSTGRES_USER: veribot
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-veribot}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - veribot-db:/var/lib/postgresql/data
     healthcheck:
@@ -19,6 +21,12 @@ services:
       dockerfile: apps/api/Dockerfile
     restart: unless-stopped
     env_file: .env
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: veribot
+      DB_USER: veribot
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-veribot}
     ports: ["${PORT:-3000}:3000"]
     depends_on:
       db: { condition: service_healthy }
@@ -30,6 +38,12 @@ services:
     command: ["node", "dist/worker.js"]
     restart: unless-stopped
     env_file: .env
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: veribot
+      DB_USER: veribot
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-veribot}
     depends_on:
       db: { condition: service_healthy }
     volumes: ["veribot-uploads:/app/uploads"]

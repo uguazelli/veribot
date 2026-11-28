@@ -2,14 +2,33 @@
   "name": "veribot",
   "version": "0.1.0",
   "private": true,
-  "workspaces": ["apps/api", "apps/web"],
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
   "scripts": {
     "dev": "node scripts/dev.js",
     "dev:api": "npm --workspace @veribot/api run start:dev",
     "dev:web": "npm --workspace @veribot/web run dev",
     "build": "npm run build --workspace @veribot/api && npm run build --workspace @veribot/web",
     "test": "npm run test --workspace @veribot/api",
+    "lint": "eslint apps/api/src apps/web/src scripts --max-warnings=0",
+    "lint:fix": "eslint apps/api/src apps/web/src scripts --fix",
+    "format": "dprint fmt",
+    "format:check": "dprint check",
     "db:up": "docker compose up -d db",
     "db:down": "docker compose down"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@stylistic/eslint-plugin": "^6.0.1",
+    "dprint": "^0.65.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.14.0",
+    "typescript-eslint": "^8.74.0"
+  },
+  "allowScripts": {
+    "dprint@0.65.0": true
   }
 }

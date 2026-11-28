@@ -1,0 +1,30 @@
+{
+	"[typescript]": {
+    "editor.defaultFormatter": "dprint.dprint",
+		"editor.formatOnSave": true
+	},
+	"[typescriptreact]": {
+    "editor.defaultFormatter": "dprint.dprint",
+		"editor.formatOnSave": true
+	},
+  "[javascript]": {
+    "editor.defaultFormatter": "dprint.dprint",
+    "editor.formatOnSave": true
+  },
+  "[javascriptreact]": {
+    "editor.defaultFormatter": "dprint.dprint",
+    "editor.formatOnSave": true
+  },
+  "editor.codeActionsOnSave": {
+    "source.fixAll.eslint": "explicit"
+  },
+  "files.exclude": {
+		"**/.git": true,
+		"**/.svn": true,
+		"**/.hg": true,
+		"**/.jj": true,
+		"**/.DS_Store": true,
+		"**/Thumbs.db": true,
+		".mule": true
+	}
+}
