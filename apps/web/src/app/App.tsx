@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Activity, ArrowUpRight, BookOpen, Check, ChevronDown, Headphones, LayoutDashboard, LogOut, MessageSquare, Plug, Settings, Users, Wallet } from 'lucide-react';
-import { AdminView } from '../features/admin/AdminPage';
+import { AdminOverview, AdminTenantsPage, AdminUsagePage } from '../features/admin/AdminPage';
+import { AdminSettingsPage } from '../features/admin/AdminSettingsPage';
 import { TenantOverview } from '../features/dashboard/DashboardPage';
 import { InboxPage } from '../features/inboxes/InboxesPage';
 import { Integrations } from '../features/integrations/IntegrationsPage';
@@ -154,6 +155,7 @@ export function App() {
       <Login
         onLogin={u => {
           setUser(u);
+          setSection('Overview');
           refresh();
         }}
       />
@@ -200,7 +202,9 @@ export function App() {
           {nav.map(([n, I]: any) => (
             <button
               key={n}
+              type='button'
               aria-label={n}
+              aria-current={section === n ? 'page' : undefined}
               title={n}
               onClick={() => setSection(n)}
               className={`nav-item ${section === n ? 'active' : ''}`}
@@ -265,7 +269,13 @@ export function App() {
               </h1>
               <p className='muted'>
                 {admin
-                  ? 'Manage tenant access, usage limits, and service health.'
+                  ? section === 'Overview'
+                    ? 'Monitor workspace activity and jump to the controls you use most.'
+                    : section === 'Tenants'
+                    ? 'Provision workspaces, manage access, and set tenant budgets.'
+                    : section === 'Usage'
+                    ? 'Review monthly token and transcription usage across workspaces.'
+                    : 'Review runtime services and client API limits for this deployment.'
                   : section === 'Developer API'
                   ? 'Manage scoped API keys and explore the versioned client API.'
                   : 'Connect your inbox and knowledge so every reply has the right context.'}
@@ -283,7 +293,13 @@ export function App() {
             </div>
           </div>
           {admin
-            ? <AdminView tenants={tenants} setTenants={setTenants} notice={notice} />
+            ? section === 'Overview'
+              ? <AdminOverview tenants={tenants} setSection={setSection} />
+              : section === 'Tenants'
+              ? <AdminTenantsPage tenants={tenants} refresh={refresh} notice={notice} />
+              : section === 'Usage'
+              ? <AdminUsagePage tenants={tenants} />
+              : <AdminSettingsPage />
             : (
               <>
                 {section === 'Overview' && (

@@ -24,6 +24,13 @@ export class TenantsController {
     return this.service.adminTenants();
   }
 
+  @Get('api/admin/settings')
+  platformSettings(@CurrentSession() session: Session) {
+    this.assertPlatformAdmin(session);
+
+    return this.service.adminSettings();
+  }
+
   @Post('api/admin/tenants')
   create(@CurrentSession() session: Session, @Body() body: any) {
     this.assertPlatformAdmin(session);
