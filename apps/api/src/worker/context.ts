@@ -1,5 +1,5 @@
-import { createDecipheriv } from 'node:crypto';
 import { createDatabasePool } from '../database/pool';
+import { decryptSecret } from '../database/secret-box';
 
 const pool = createDatabasePool();
 
@@ -15,9 +15,10 @@ export async function integration(tenantId: string, provider: string) {
   const c = await client(tenantId);
 
   try {
-    return (await c.query('SELECT encrypted_secret,config FROM integrations WHERE provider=$1', [
-      provider,
-    ])).rows[0];
+    return (await c.query(
+      'SELECT encrypted_secret,config FROM integrations WHERE tenant_id=$1 AND provider=$2',
+      [tenantId, provider],
+    )).rows[0];
   } finally {
     await c.query('ROLLBACK');
     c.release();
@@ -25,10 +26,5 @@ export async function integration(tenantId: string, provider: string) {
 }
 
 export function decrypt(value: string) {
-  const key = Buffer.from(process.env.ENCRYPTION_KEY || '', 'hex');
-  const [iv, tag, data] = value.split('.');
-  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'hex'));
-
-  d.setAuthTag(Buffer.from(tag, 'hex'));
-  return Buffer.concat([d.update(Buffer.from(data, 'hex')), d.final()]).toString();
+  return decryptSecret(value);
 }

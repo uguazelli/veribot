@@ -24,14 +24,16 @@ On a managed VPS, create `.env` with production secrets, then run `docker compos
 ## Current pilot behavior
 
 - Email/password sign-in with a platform-admin bootstrap account and tenant provisioning.
-- Tenant settings for Chatwoot, OpenAI, HubSpot access tokens, inboxes, knowledge uploads, and inactivity timing.
+- Tenant settings for a single active conversation channel (Chatwoot or Direct API), OpenAI provider choice, HubSpot credentials, knowledge uploads, and inactivity timing.
 - Tenant-filtered knowledge chunks and contact records backed by pgvector and PostgreSQL row-level security.
-- Webhook signature validation, duplicate delivery storage, background indexing, grounded text replies, and a delayed private summary note.
+- Chatwoot webhook signature validation, duplicate delivery storage, tenant-scoped grounded text replies, per-conversation history, and delayed private summaries.
 - Usage counters and platform token limits in the admin portal.
-- Tenant Developer API page with one-time, permission-scoped API keys, an interactive OpenAPI reference, and the read-only v1 usage and inbox endpoints.
+- Tenant Developer API page with one-time, permission-scoped API keys, an interactive OpenAPI reference, usage and inbox endpoints, and a synchronous grounded reply endpoint for Direct API callers.
 
 Client API keys expire after 90 days. The defaults are 120 requests per minute per source IP, 60 per key, and 240 per tenant. Set `API_RATE_LIMIT_PEPPER` to a dedicated random secret to protect the hashes used for rate-limit subjects; VeriBot falls back to `JWT_SECRET` when it is blank. Set `TRUST_PROXY_HOPS` to the number of trusted HTTPS proxy hops in front of the API; it defaults to `0` so direct callers cannot spoof the IP used for rate limits.
 
 ## Pilot limitations
 
-Email verification and password reset delivery are not implemented yet. HubSpot currently uses a private app access token rather than OAuth. Deal creation from qualified conversations, contact identity review, voice note transcription, CRM action controls, summary synchronization to HubSpot, monthly audio quota enforcement, and contact-memory deletion are not complete. The visible workflow toggles are currently presentation-only. Verify supported Chatwoot webhook payloads, account token permissions, and Agent Bot assignment behavior against the pilot instances before enabling live replies.
+Email verification and password reset delivery are not implemented yet. HubSpot currently uses a private app access token rather than OAuth. Automatic contact and deal creation from qualified conversations, CRM action controls, voice note transcription, monthly audio quota enforcement, and contact-memory deletion are not complete. The Direct API accepts text turns only; the caller is responsible for delivering returned replies to its own channel. Verify supported Chatwoot webhook payloads, account token permissions, and Agent Bot assignment behavior against the pilot instances before enabling live replies.
+
+For channel setup and reply API behavior, see [the assistant channels spec](docs/specs/assistant-channels-and-portal-redesign.md). The reply endpoint is `POST /api/client/v1/assistant/replies` and requires the `assistant:reply` API key permission.

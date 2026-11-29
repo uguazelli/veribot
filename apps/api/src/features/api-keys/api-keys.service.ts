@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { DbService } from '../../database/db.service';
 
-export const API_KEY_PERMISSIONS = ['usage:read', 'inboxes:read'] as const;
+export const API_KEY_PERMISSIONS = ['usage:read', 'inboxes:read', 'assistant:reply'] as const;
 export type ApiKeyPermission = (typeof API_KEY_PERMISSIONS)[number];
 
 export interface ApiKeyMetadata {

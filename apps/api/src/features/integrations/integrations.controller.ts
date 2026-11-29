@@ -12,6 +12,11 @@ export class IntegrationsController {
     return this.service.saveIntegration(session, provider, body);
   }
 
+  @Post('api/integrations/chatwoot/discover')
+  discoverChatwoot(@CurrentSession() session: Session, @Body() body: any) {
+    return this.service.discoverChatwoot(session, body);
+  }
+
   @Get('api/inboxes')
   inboxes(@CurrentSession() session: Session) {
     return this.service.inboxes(session);

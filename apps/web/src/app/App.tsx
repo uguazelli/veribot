@@ -1,14 +1,15 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
-import { Activity, ArrowUpRight, BookOpen, Check, ChevronDown, Headphones, LayoutDashboard, LogOut, MessageSquare, Plug, Settings, Users, Wallet } from 'lucide-react';
+import { Activity, ArrowUpRight, BookOpen, Check, Headphones, LayoutDashboard, LogOut, Menu, MessageSquare, Plug, Settings, Users, Wallet, X } from 'lucide-react';
 import { AdminOverview, AdminTenantsPage, AdminUsagePage } from '../features/admin/AdminPage';
 import { AdminSettingsPage } from '../features/admin/AdminSettingsPage';
 import { TenantOverview } from '../features/dashboard/DashboardPage';
-import { InboxPage } from '../features/inboxes/InboxesPage';
-import { Integrations } from '../features/integrations/IntegrationsPage';
+import { AssistantChannelPage } from '../features/channels/AssistantChannelPage';
+import { AIAndCrmPage } from '../features/integrations/AIAndCrmPage';
 import { Knowledge } from '../features/knowledge/KnowledgePage';
 import { MemoryPage } from '../features/memory/MemoryPage';
 import { SettingsPage } from '../features/settings/SettingsPage';
 import './style.css';
+import './portal-redesign.css';
 import { api } from '../shared/api/client';
 
 const DeveloperApiPage = lazy(() =>
@@ -18,6 +19,25 @@ const DeveloperApiPage = lazy(() =>
 );
 
 type User = { userId: string; tenantId: string | null; role: 'platform_admin' | 'tenant_admin'; };
+
+const sectionPaths: Record<string, string> = {
+  Overview: 'overview',
+  Tenants: 'tenants',
+  Usage: 'usage',
+  Settings: 'settings',
+  'Assistant channel': 'assistant-channel',
+  Knowledge: 'knowledge',
+  'AI & CRM': 'ai-crm',
+  'Conversation memory': 'memory',
+  'Developer API': 'developer-api',
+};
+
+const sectionFromHash = () => {
+  const path = window.location.hash.replace(/^#\/?/, '');
+  const match = Object.entries(sectionPaths).find(([, slug]) => slug === path);
+
+  return match?.[0] || 'Overview';
+};
 
 function Login({ onLogin }: { onLogin: (u: User) => void; }) {
   const [email, setEmail] = useState('');
@@ -84,14 +104,20 @@ function Login({ onLogin }: { onLogin: (u: User) => void; }) {
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [section, setSection] = useState('Overview');
+  const [section, setSectionState] = useState(sectionFromHash);
   const [setup, setSetup] = useState<any>(null);
   const [usage, setUsage] = useState<any>({});
   const [sources, setSources] = useState<any[]>([]);
   const [tenants, setTenants] = useState<any[]>([]);
-  const [form, setForm] = useState<any>({});
-  const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const setSection = (next: string) => {
+    setSectionState(next);
+    const path = sectionPaths[next] || sectionPaths.Overview;
+
+    if (window.location.hash !== `#/${path}`) window.location.hash = `/${path}`;
+    setMenuOpen(false);
+  };
   const notice = (s: string) => {
     setToast(s);
     setTimeout(() => setToast(''), 3500);
@@ -116,39 +142,13 @@ export function App() {
   useEffect(() => {
     if (localStorage.getItem('vb-token')) refresh();
   }, []);
-  const save = async (provider: string) => {
-    setBusy(true);
-    try {
-      const f = form[provider] || {};
-      const config = provider === 'chatwoot'
-        ? {
-          baseUrl: f.baseUrl
-            || setup?.integrations?.find((x: any) => x.provider === provider)?.config?.baseUrl,
-          accountId: f.accountId
-            || setup?.integrations?.find((x: any) => x.provider === provider)?.config?.accountId,
-          inboxIds: f.inboxIds,
-          agentBotId: f.agentBotId,
-        }
-        : {};
+  useEffect(() => {
+    const updateFromHash = () => setSectionState(sectionFromHash());
 
-      await api(`/api/integrations/${provider}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          config,
-          secret: f.secret,
-          apiToken: f.apiToken,
-          webhookSecret: f.webhookSecret,
-          agentBotId: f.agentBotId,
-        }),
-      });
-      await refresh();
-      notice('Connection settings saved');
-    } catch (e: any) {
-      notice(e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    window.addEventListener('hashchange', updateFromHash);
+
+    return () => window.removeEventListener('hashchange', updateFromHash);
+  }, []);
 
   if (!user) {
     return (
@@ -169,17 +169,25 @@ export function App() {
     ]] as any
     : [
       ['Overview', LayoutDashboard],
-      ['Inboxes', MessageSquare],
+      ['Assistant channel', MessageSquare],
       ['Knowledge', BookOpen],
-      ['Integrations', Plug],
+      ['AI & CRM', Plug],
       ['Conversation memory', Activity],
       ['Developer API', Plug],
       ['Settings', Settings],
     ] as any;
 
   return (
-    <div className='app-shell'>
-      <aside className='sidebar'>
+    <div className={`app-shell ${menuOpen ? 'menu-open' : ''}`}>
+      {menuOpen && (
+        <button
+          className='sidebar-scrim'
+          type='button'
+          aria-label='Close navigation'
+          onClick={() => setMenuOpen(false)}
+        />
+      )}
+      <aside className='sidebar' id='primary-navigation'>
         <div className='brand'>
           <div className='mark'>V</div>
           <div>
@@ -195,34 +203,37 @@ export function App() {
             <b>{admin ? 'Platform admin' : setup?.tenant?.name || 'Workspace'}</b>
             <small>{admin ? 'All tenants' : 'Pilot workspace'}</small>
           </div>
-          <ChevronDown size={15} />
         </div>
         <div className='nav-caption'>WORKSPACE</div>
-        <nav>
+        <nav aria-label='Primary navigation'>
           {nav.map(([n, I]: any) => (
-            <button
+            <a
+              href={`#/${sectionPaths[n] || sectionPaths.Overview}`}
               key={n}
-              type='button'
               aria-label={n}
               aria-current={section === n ? 'page' : undefined}
               title={n}
-              onClick={() => setSection(n)}
+              onClick={() => setMenuOpen(false)}
               className={`nav-item ${section === n ? 'active' : ''}`}
             >
               <I size={17} />
               <span>{n}</span>
-            </button>
+            </a>
           ))}
         </nav>
         <div className='sidebar-bottom'>
-          <div className='help-box'>
+          <button
+            className='help-box'
+            type='button'
+            onClick={() => setSection(admin ? 'Settings' : 'Assistant channel')}
+          >
             <Headphones size={17} />
             <span>
               <b>Need a hand?</b>
               <small>Review your setup</small>
             </span>
             <ArrowUpRight size={14} />
-          </div>
+          </button>
           <button
             className='profile'
             onClick={() => {
@@ -241,6 +252,16 @@ export function App() {
       </aside>
       <main className='main'>
         <header className='topbar'>
+          <button
+            className='mobile-menu-button'
+            type='button'
+            aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
+            aria-expanded={menuOpen}
+            aria-controls='primary-navigation'
+            onClick={() => setMenuOpen(value => !value)}
+          >
+            {menuOpen ? <X size={18} /> : <Menu size={18} />}
+          </button>
           <div>
             <span>VeriBot</span>
             <em>/</em>
@@ -278,13 +299,20 @@ export function App() {
                     : 'Review runtime services and client API limits for this deployment.'
                   : section === 'Developer API'
                   ? 'Manage scoped API keys and explore the versioned client API.'
+                  : section === 'Assistant channel'
+                  ? 'Choose Chatwoot or Direct API and configure the selected channel.'
+                  : section === 'AI & CRM'
+                  ? 'Choose your AI provider and connect HubSpot for this workspace.'
                   : 'Connect your inbox and knowledge so every reply has the right context.'}
               </p>
             </div>
             <div className='heading-actions'>
               {!admin && (
-                <button className='secondary' onClick={() => setSection('Integrations')}>
-                  <Plug size={15} /> Configure integrations
+                <button
+                  className='secondary'
+                  onClick={() => setSection('Assistant channel')}
+                >
+                  <Plug size={15} /> Configure assistant
                 </button>
               )}
               <button className='primary' onClick={refresh}>
@@ -310,19 +338,20 @@ export function App() {
                     setSection={setSection}
                   />
                 )}
-                {section === 'Integrations' && (
-                  <Integrations
+                {section === 'Assistant channel' && (
+                  <AssistantChannelPage
                     setup={setup}
-                    form={form}
-                    setForm={setForm}
-                    save={save}
-                    busy={busy}
+                    refresh={refresh}
+                    notice={notice}
+                    setSection={setSection}
                   />
                 )}
                 {section === 'Knowledge' && (
                   <Knowledge sources={sources} setSources={setSources} notice={notice} />
                 )}
-                {section === 'Inboxes' && <InboxPage />}
+                {section === 'AI & CRM' && (
+                  <AIAndCrmPage setup={setup} refresh={refresh} notice={notice} />
+                )}
                 {section === 'Conversation memory' && <MemoryPage />}
                 {section === 'Settings' && (
                   <SettingsPage setup={setup} refresh={refresh} notice={notice} />

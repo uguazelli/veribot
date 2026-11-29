@@ -5,7 +5,7 @@ import { api } from '../../shared/api/client';
 import './DeveloperApiPage.css';
 import 'swagger-ui-react/swagger-ui.css';
 
-type ApiKeyPermission = 'usage:read' | 'inboxes:read';
+type ApiKeyPermission = 'usage:read' | 'inboxes:read' | 'assistant:reply';
 
 type ApiKeyMetadata = {
   id: string;
@@ -34,6 +34,11 @@ const permissionOptions: { value: ApiKeyPermission; label: string; description: 
     value: 'inboxes:read',
     label: 'Read inboxes',
     description: 'Inbox IDs, names, channels, and enabled state.',
+  },
+  {
+    value: 'assistant:reply',
+    label: 'Generate replies',
+    description: 'Send a message turn to the active Direct API assistant.',
   },
 ];
 
@@ -164,7 +169,7 @@ export function DeveloperApiPage({ tenantActive = true }: { tenantActive?: boole
   };
 
   const curlExample =
-    `curl --request GET --url '${baseUrl}/api/client/v1/usage' --header 'X-API-Key: YOUR_API_KEY'`;
+    `curl --request POST --url '${baseUrl}/api/client/v1/assistant/replies' --header 'X-API-Key: YOUR_API_KEY' --header 'Content-Type: application/json' --data '{"conversationId":"3e9f6908-b75d-4d5d-a272-68576f4ad100","messageId":"4e9f6908-b75d-4d5d-a272-68576f4ad101","text":"Do you have availability next week?"}'`;
 
   return (
     <div className='developer-api-page'>
@@ -177,8 +182,8 @@ export function DeveloperApiPage({ tenantActive = true }: { tenantActive?: boole
             <p className='eyebrow'>VERSIONED CLIENT API · V1</p>
             <h2>Connect your systems to VeriBot</h2>
             <p className='muted'>
-              Use a scoped API key to read workspace usage and configured inboxes. These endpoints
-              are read-only.
+              Use a scoped API key to request grounded assistant replies and read workspace usage or
+              configured inboxes.
             </p>
           </div>
         </div>
@@ -366,7 +371,8 @@ export function DeveloperApiPage({ tenantActive = true }: { tenantActive?: boole
         </div>
         <p className='muted'>
           Add the API key in the <code>X-API-Key</code>{' '}
-          header. The full key never belongs in browser code or a public repository.
+          header. Use stable UUIDs for each conversation and message; a repeated message returns its
+          saved result.
         </p>
         <pre><code>{curlExample}</code></pre>
       </section>
@@ -377,7 +383,7 @@ export function DeveloperApiPage({ tenantActive = true }: { tenantActive?: boole
             <p className='eyebrow'>INTERACTIVE REFERENCE</p>
             <h3>API documentation</h3>
           </div>
-          <span className='badge badge-muted'>2 read operations</span>
+          <span className='badge badge-muted'>Usage · inboxes · assistant replies</span>
         </div>
         <p className='muted'>
           Use <b>Authorize</b>{' '}

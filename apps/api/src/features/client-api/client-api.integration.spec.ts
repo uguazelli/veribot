@@ -11,6 +11,7 @@ import { ClientApiRateLimitService } from '../api-keys/client-api-rate-limit.ser
 import { ClientApiController } from './client-api.controller';
 import { ClientApiExceptionFilter } from './client-api-exception.filter';
 import { ClientApiService } from './client-api.service';
+import { ClientAssistantService } from './client-assistant.service';
 
 const tenantA = 'a0000000-0000-4000-8000-000000000001';
 const tenantB = 'a0000000-0000-4000-8000-000000000002';
@@ -19,6 +20,7 @@ const keyB = 'b0000000-0000-4000-8000-000000000002';
 const pausedKey = 'b0000000-0000-4000-8000-000000000003';
 const rateLimitedKey = 'b0000000-0000-4000-8000-000000000004';
 const scopeKey = 'b0000000-0000-4000-8000-000000000005';
+const assistantKey = 'b0000000-0000-4000-8000-000000000006';
 const secret = 'A'.repeat(43);
 
 describe('Client API HTTP integration', () => {
@@ -62,7 +64,26 @@ describe('Client API HTTP integration', () => {
       permissions: ['usage:read'],
       active: true,
     }],
+    [`${tenantA}:${assistantKey}`, {
+      secret,
+      id: assistantKey,
+      tenantId: tenantA,
+      permissions: ['assistant:reply'],
+      active: true,
+    }],
   ]);
+
+  const assistant = {
+    reply: jest.fn(async (
+      _context: unknown,
+      request: { conversationId: string; messageId: string; },
+    ) => ({
+      conversationId: request.conversationId,
+      messageId: request.messageId,
+      status: 'answered',
+      reply: 'Our team is available next week.',
+    })),
+  };
 
   const apiKeys = {
     authenticate: jest.fn(async (tenantId: string, keyId: string, suppliedSecret: string) => {
@@ -155,6 +176,7 @@ describe('Client API HTTP integration', () => {
       controllers: [ClientApiController],
       providers: [
         ClientApiService,
+        { provide: ClientAssistantService, useValue: assistant },
         ApiKeyGuard,
         ClientApiExceptionFilter,
         { provide: Reflector, useValue: new Reflector() },
@@ -230,6 +252,42 @@ describe('Client API HTTP integration', () => {
     expect((await paused.json()).code).toBe('tenant_paused');
   });
 
+  it('requires the assistant permission and serves the Direct API reply route', async () => {
+    const payload = {
+      conversationId: '3e9f6908-b75d-4d5d-a272-68576f4ad100',
+      messageId: '4e9f6908-b75d-4d5d-a272-68576f4ad101',
+      text: 'Do you have availability next week?',
+    };
+    const denied = await fetch(`${baseUrl}/api/client/v1/assistant/replies`, {
+      method: 'POST',
+      headers: {
+        'X-API-Key': credential(tenantA, scopeKey),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    const response = await fetch(`${baseUrl}/api/client/v1/assistant/replies`, {
+      method: 'POST',
+      headers: {
+        'X-API-Key': credential(tenantA, assistantKey),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    expect(denied.status).toBe(403);
+    expect((await denied.json()).code).toBe('insufficient_permission');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: 'answered',
+      reply: 'Our team is available next week.',
+    });
+    expect(assistant.reply).toHaveBeenCalledWith(
+      { tenantId: tenantA, keyId: assistantKey, permissions: ['assistant:reply'] },
+      payload,
+    );
+  });
+
   it('returns request IDs and Retry-After for rate limited calls', async () => {
     rateLimitEnabled = true;
     const response = await fetch(`${baseUrl}/api/client/v1/usage`, {
@@ -247,7 +305,7 @@ describe('Client API HTTP integration', () => {
     rateLimitEnabled = false;
   });
 
-  it('publishes only the two versioned client routes in OpenAPI', () => {
+  it('publishes the versioned client routes in OpenAPI', () => {
     const document = SwaggerModule.createDocument(
       app,
       new DocumentBuilder().setTitle('VeriBot Client API').setVersion('1.0.0').addApiKey({
@@ -258,6 +316,7 @@ describe('Client API HTTP integration', () => {
     );
 
     expect(Object.keys(document.paths).sort()).toEqual([
+      '/api/client/v1/assistant/replies',
       '/api/client/v1/inboxes',
       '/api/client/v1/usage',
     ]);

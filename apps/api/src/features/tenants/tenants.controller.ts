@@ -17,6 +17,11 @@ export class TenantsController {
     return this.service.updateTenant(session, body);
   }
 
+  @Put('api/tenant/channel')
+  setAssistantChannel(@CurrentSession() session: Session, @Body() body: any) {
+    return this.service.setAssistantChannel(session, body.channel);
+  }
+
   @Get('api/admin/tenants')
   list(@CurrentSession() session: Session) {
     this.assertPlatformAdmin(session);

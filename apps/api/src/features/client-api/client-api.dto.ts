@@ -1,4 +1,35 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsString, IsUUID, Length, Matches } from 'class-validator';
+
+export class DirectAssistantReplyRequestDto {
+  @ApiProperty({ format: 'uuid', example: '3e9f6908-b75d-4d5d-a272-68576f4ad100' })
+  @IsUUID('4')
+  conversationId!: string;
+
+  @ApiProperty({ format: 'uuid', example: '4e9f6908-b75d-4d5d-a272-68576f4ad101' })
+  @IsUUID('4')
+  messageId!: string;
+
+  @ApiProperty({ minLength: 1, maxLength: 4000, example: 'Do you have availability next week?' })
+  @IsString()
+  @Length(1, 4000)
+  @Matches(/\S/)
+  text!: string;
+}
+
+export class DirectAssistantReplyDto {
+  @ApiProperty({ format: 'uuid' })
+  conversationId!: string;
+
+  @ApiProperty({ format: 'uuid' })
+  messageId!: string;
+
+  @ApiProperty({ enum: ['answered', 'needs_human'] })
+  status!: 'answered' | 'needs_human';
+
+  @ApiProperty({ nullable: true, example: 'Our team is available Monday through Friday.' })
+  reply!: string | null;
+}
 
 export class ClientApiErrorDto {
   @ApiProperty({ example: 'invalid_api_key' })

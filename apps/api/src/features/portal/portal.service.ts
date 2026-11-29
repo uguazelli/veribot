@@ -1,8 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { extname } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { DbService } from '../../database/db.service';
+import { createDatabaseConnectionString } from '../../database/pool';
+import { decryptSecret, encryptSecret } from '../../database/secret-box';
 import { Session } from '../auth/auth';
 
 @Injectable()
@@ -39,32 +41,18 @@ export class PortalService {
   }
 
   encrypt(value: string) {
-    const key = Buffer.from(process.env.ENCRYPTION_KEY || '', 'hex');
-
-    if (key.length !== 32) {
-      throw new Error('ENCRYPTION_KEY must be 32 bytes encoded as 64 hexadecimal characters');
-    }
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', key, iv);
-    const data = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
-
-    return `${iv.toString('hex')}.${cipher.getAuthTag().toString('hex')}.${data.toString('hex')}`;
+    return encryptSecret(value);
   }
 
   decrypt(value: string) {
-    const key = Buffer.from(process.env.ENCRYPTION_KEY || '', 'hex');
-
-    if (key.length !== 32) throw new Error('Invalid encryption key');
-    const [iv, tag, data] = value.split('.');
-    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'hex'));
-
-    decipher.setAuthTag(Buffer.from(tag, 'hex'));
-    return Buffer.concat([decipher.update(Buffer.from(data, 'hex')), decipher.final()]).toString();
+    return decryptSecret(value);
   }
 
   async setup(session: Session) {
     const rows = await this.db.pool.query(
-      'SELECT id,name,active,monthly_token_limit,request_token_limit,monthly_audio_seconds,summary_idle_minutes,retention_days FROM tenants WHERE id=$1',
+      `SELECT id,name,active,active_channel,connection_revision,monthly_token_limit,
+        request_token_limit,monthly_audio_seconds,summary_idle_minutes,retention_days
+      FROM tenants WHERE id=$1`,
       [session.tenantId],
     );
 
@@ -77,7 +65,11 @@ export class PortalService {
         )).rows,
     );
 
-    return { tenant: rows.rows[0], integrations };
+    return {
+      tenant: rows.rows[0],
+      integrations,
+      platformAiAvailable: Boolean(process.env.PLATFORM_OPENAI_API_KEY?.trim()),
+    };
   }
 
   async updateTenant(session: Session, body: Record<string, unknown>) {
@@ -107,32 +99,276 @@ export class PortalService {
     const config = { ...(body.config || {}) };
 
     if (provider === 'chatwoot') {
-      const url = new URL(config.baseUrl);
-
-      if (
-        !['https:', 'http:'].includes(url.protocol)
-        || (process.env.NODE_ENV === 'production' && url.protocol !== 'https:')
-      ) throw new BadRequestException('Chatwoot must use HTTPS in production');
-      if (config.baseUrl.includes('@')) throw new BadRequestException('Invalid Chatwoot URL');
+      return this.saveChatwoot(session, body, config);
     }
-    const secretValue = provider === 'chatwoot'
-      ? JSON.stringify({
-        apiToken: body.apiToken,
-        webhookSecret: body.webhookSecret,
-        agentBotId: body.agentBotId,
-      })
-      : body.secret;
+    const secretValue = body.secret;
     const secret = typeof secretValue === 'string' && secretValue
       ? this.encrypt(secretValue)
       : null;
+    const clearSecret = provider === 'openai' && config.aiMode === 'platform';
+
+    if (provider === 'openai' && config.aiMode === 'custom' && !secret) {
+      const saved = await this.db.tenant(session.tenantId!, async c =>
+        c.query(
+          "SELECT 1 FROM integrations WHERE tenant_id=$1 AND provider='openai' AND encrypted_secret IS NOT NULL",
+          [session.tenantId],
+        ));
+
+      if (!saved.rowCount) {
+        throw new BadRequestException('Enter an OpenAI API key to use custom AI.');
+      }
+    }
 
     await this.db.tenant(session.tenantId!, async c =>
       c.query(
-        `INSERT INTO integrations(tenant_id,provider,config,encrypted_secret,status,last_error) VALUES($1,$2,$3,$4,'connected',NULL)
-       ON CONFLICT(tenant_id,provider) DO UPDATE SET config=EXCLUDED.config,encrypted_secret=COALESCE(EXCLUDED.encrypted_secret,integrations.encrypted_secret),status='connected',last_error=NULL,updated_at=now()`,
-        [session.tenantId, provider, JSON.stringify(config), secret],
+        `INSERT INTO integrations(tenant_id,provider,config,encrypted_secret,status,last_error)
+        VALUES($1,$2,$3,$4,'connected',NULL)
+        ON CONFLICT(tenant_id,provider) DO UPDATE SET
+          config=EXCLUDED.config,
+          encrypted_secret=CASE WHEN $5 THEN NULL ELSE COALESCE(EXCLUDED.encrypted_secret,integrations.encrypted_secret) END,
+          status='connected',last_error=NULL,updated_at=now()`,
+        [session.tenantId, provider, JSON.stringify(config), secret, clearSecret],
       ));
     return this.setup(session);
+  }
+
+  async discoverChatwoot(session: Session, body: Record<string, any>) {
+    const config = body.config || {};
+    const current = await this.db.tenant(session.tenantId!, async c =>
+      (await c.query(
+        "SELECT config,encrypted_secret FROM integrations WHERE tenant_id=$1 AND provider='chatwoot'",
+        [session.tenantId],
+      )).rows[0]);
+    const currentSecret = current?.encrypted_secret
+      ? JSON.parse(this.decrypt(current.encrypted_secret))
+      : {};
+    const baseUrl = this.validateChatwootBaseUrl(config.baseUrl || current?.config?.baseUrl);
+    const accountId = String(config.accountId || current?.config?.accountId || '').trim();
+    const apiToken = String(body.apiToken || currentSecret.apiToken || '').trim();
+
+    if (!accountId || !apiToken) {
+      throw new BadRequestException('Add the account ID and API token before loading inboxes.');
+    }
+
+    const response = await this.requestChatwootInboxes(baseUrl, accountId, apiToken);
+    const previous = await this.db.tenant(
+      session.tenantId!,
+      async c =>
+        (await c.query('SELECT external_id,enabled FROM inboxes WHERE tenant_id=$1', [
+          session.tenantId,
+        ])).rows,
+    );
+    const enabledById = new Map(
+      previous.map((inbox: any) => [String(inbox.external_id), inbox.enabled]),
+    );
+    const configuredIds = new Set(this.selectedChatwootInboxIds(current?.config?.inboxIds));
+    const legacyAll = Boolean(current && !configuredIds.size && !previous.length);
+
+    return {
+      inboxes: response.map((inbox: any) => ({
+        id: String(inbox.id),
+        name: String(inbox.name || `Inbox ${inbox.id}`),
+        channel: this.chatwootChannel(inbox),
+        selected: enabledById.get(String(inbox.id))
+          ?? (configuredIds.size ? configuredIds.has(String(inbox.id)) : legacyAll),
+      })),
+    };
+  }
+
+  async setAssistantChannel(session: Session, requested: unknown) {
+    if (session.role !== 'tenant_admin' || !session.tenantId) {
+      throw new ForbiddenException('A tenant administrator session is required.');
+    }
+
+    if (!['chatwoot', 'direct_api', null].includes(requested as any)) {
+      throw new BadRequestException('Choose Chatwoot, Direct API, or turn the assistant off.');
+    }
+
+    if (requested === 'chatwoot') {
+      const ready = await this.db.tenant(session.tenantId!, async c =>
+        (await c.query(
+          `SELECT EXISTS (
+            SELECT 1 FROM integrations
+            WHERE tenant_id=$1 AND provider='chatwoot' AND status='connected'
+          ) AS connected,
+          EXISTS (
+            SELECT 1 FROM inboxes WHERE tenant_id=$1 AND enabled=true
+          ) AS has_inbox`,
+          [session.tenantId],
+        )).rows[0]);
+
+      if (!ready.connected || !ready.has_inbox) {
+        throw new BadRequestException('Connect Chatwoot and select at least one inbox first.');
+      }
+    }
+
+    await this.db.tenant(session.tenantId!, async c => {
+      await c.query(
+        `UPDATE tenants
+        SET active_channel=$1, connection_revision=connection_revision+1
+        WHERE id=$2`,
+        [requested, session.tenantId],
+      );
+    });
+
+    return this.setup(session);
+  }
+
+  private async saveChatwoot(
+    session: Session,
+    body: Record<string, any>,
+    config: Record<string, any>,
+  ) {
+    const current = await this.db.tenant(session.tenantId!, async c =>
+      (await c.query(
+        "SELECT config,encrypted_secret FROM integrations WHERE tenant_id=$1 AND provider='chatwoot'",
+        [session.tenantId],
+      )).rows[0]);
+    const savedSecrets = current?.encrypted_secret
+      ? JSON.parse(this.decrypt(current.encrypted_secret))
+      : {};
+    const baseUrl = this.validateChatwootBaseUrl(config.baseUrl || current?.config?.baseUrl);
+    const accountId = String(config.accountId || current?.config?.accountId || '').trim();
+    const agentBotId = String(body.agentBotId || config.agentBotId || savedSecrets.agentBotId || '')
+      .trim();
+    const apiToken = String(body.apiToken || savedSecrets.apiToken || '').trim();
+    const webhookSecret = String(body.webhookSecret || savedSecrets.webhookSecret || '').trim();
+
+    if (!accountId || !agentBotId || !apiToken || !webhookSecret) {
+      throw new BadRequestException(
+        'Account ID, Agent Bot ID, API token, and signing secret are required.',
+      );
+    }
+
+    const remoteInboxes = await this.requestChatwootInboxes(baseUrl, accountId, apiToken);
+    const selectedIds = this.selectedChatwootInboxIds(config.inboxIds);
+    const existingLegacyConfig = current?.config || {};
+    const effectiveIds = selectedIds.length
+      ? selectedIds
+      : current && this.selectedChatwootInboxIds(existingLegacyConfig.inboxIds).length === 0
+      ? remoteInboxes.map((inbox: any) => String(inbox.id))
+      : [];
+    const selectedSet = new Set(effectiveIds);
+    const knownIds = new Set(remoteInboxes.map((inbox: any) => String(inbox.id)));
+
+    if (!effectiveIds.length) {
+      throw new BadRequestException('Select at least one Chatwoot inbox.');
+    }
+    if (effectiveIds.some(id => !knownIds.has(id))) {
+      throw new BadRequestException(
+        'One or more selected inboxes do not belong to this Chatwoot account.',
+      );
+    }
+
+    const savedConfig = { baseUrl, accountId, agentBotId, inboxIds: effectiveIds };
+    const encryptedSecret = this.encrypt(JSON.stringify({ apiToken, webhookSecret, agentBotId }));
+
+    await this.db.tenant(session.tenantId!, async c => {
+      await c.query(
+        `INSERT INTO integrations(tenant_id,provider,config,encrypted_secret,status,last_error)
+        VALUES($1,'chatwoot',$2,$3,'connected',NULL)
+        ON CONFLICT(tenant_id,provider) DO UPDATE SET
+          config=EXCLUDED.config, encrypted_secret=EXCLUDED.encrypted_secret,
+          status='connected', last_error=NULL, updated_at=now()`,
+        [session.tenantId, JSON.stringify(savedConfig), encryptedSecret],
+      );
+      await c.query('UPDATE inboxes SET enabled=false WHERE tenant_id=$1', [session.tenantId]);
+
+      for (const inbox of remoteInboxes) {
+        const externalId = String(inbox.id);
+
+        await c.query(
+          `INSERT INTO inboxes(tenant_id,external_id,name,channel,enabled)
+          VALUES($1,$2,$3,$4,$5)
+          ON CONFLICT(tenant_id,external_id) DO UPDATE SET
+            name=EXCLUDED.name,channel=EXCLUDED.channel,enabled=EXCLUDED.enabled`,
+          [
+            session.tenantId,
+            externalId,
+            String(inbox.name || `Inbox ${externalId}`),
+            this.chatwootChannel(inbox),
+            selectedSet.has(externalId),
+          ],
+        );
+      }
+
+      await c.query(
+        'UPDATE tenants SET connection_revision=connection_revision+1 WHERE id=$1',
+        [session.tenantId],
+      );
+    });
+
+    return this.setup(session);
+  }
+
+  private validateChatwootBaseUrl(value: unknown) {
+    let url: URL;
+
+    try {
+      url = new URL(String(value || ''));
+    } catch {
+      throw new BadRequestException('Enter a valid Chatwoot base URL.');
+    }
+
+    if (
+      !['https:', 'http:'].includes(url.protocol)
+      || (process.env.NODE_ENV === 'production' && url.protocol !== 'https:')
+      || url.username
+      || url.password
+      || url.search
+      || url.hash
+    ) throw new BadRequestException('Chatwoot must use a valid HTTPS URL in production.');
+
+    return url.toString().replace(/\/$/, '');
+  }
+
+  private async requestChatwootInboxes(baseUrl: string, accountId: string, apiToken: string) {
+    let response: Response;
+
+    try {
+      response = await fetch(
+        `${baseUrl}/api/v1/accounts/${encodeURIComponent(accountId)}/inboxes`,
+        {
+          headers: { api_access_token: apiToken },
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+    } catch {
+      throw new BadRequestException('Could not reach Chatwoot. Check the URL and try again.');
+    }
+
+    if (!response.ok) {
+      throw new BadRequestException('Chatwoot rejected the account ID or API token.');
+    }
+
+    const data = await response.json() as { payload?: unknown; } | unknown[];
+    const inboxes = Array.isArray(data)
+      ? data
+      : Array.isArray((data as any)?.payload)
+      ? (data as any).payload
+      : [];
+
+    return inboxes.filter((inbox: any) => inbox && inbox.id !== undefined);
+  }
+
+  private selectedChatwootInboxIds(value: unknown) {
+    const values = Array.isArray(value)
+      ? value
+      : typeof value === 'string'
+      ? value.split(',')
+      : [];
+
+    return [...new Set(values.map(String).map(id => id.trim()).filter(Boolean))];
+  }
+
+  private chatwootChannel(inbox: Record<string, any>) {
+    const type = String(inbox.channel_type || inbox.channel || '').toLowerCase();
+
+    if (type.includes('whatsapp')) return 'WhatsApp';
+    if (type.includes('telegram')) return 'Telegram';
+    if (type.includes('email')) return 'Email';
+
+    return String(inbox.channel_type || 'Chatwoot');
   }
 
   async usage(session: Session) {
@@ -256,9 +492,10 @@ export class PortalService {
     const row = await this.db.tenant(
       tenantId,
       async c =>
-        (await c.query('SELECT encrypted_secret,config FROM integrations WHERE provider=$1', [
-          provider,
-        ])).rows[0],
+        (await c.query(
+          'SELECT encrypted_secret,config FROM integrations WHERE tenant_id=$1 AND provider=$2',
+          [tenantId, provider],
+        )).rows[0],
     );
 
     if (!row) throw new NotFoundException(`${provider} is not configured`);
@@ -283,9 +520,10 @@ export class PortalService {
     if (!seconds || Math.abs(Date.now() / 1000 - seconds) > 300) {
       throw new UnauthorizedException('Stale webhook');
     }
-    const match = await this.db.tenant(tenantId, async c => {
+    const result = await this.db.tenant(tenantId, async c => {
       const row = (await c.query(
-        "SELECT encrypted_secret FROM integrations WHERE provider='chatwoot' AND encrypted_secret IS NOT NULL",
+        "SELECT encrypted_secret FROM integrations WHERE tenant_id=$1 AND provider='chatwoot' AND encrypted_secret IS NOT NULL",
+        [tenantId],
       )).rows[0];
 
       if (!row) throw new UnauthorizedException('Chatwoot is not configured');
@@ -304,31 +542,62 @@ export class PortalService {
         signature.length !== expected.length
         || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
       ) throw new UnauthorizedException('Invalid webhook signature');
-      const eventId = delivery
-        || `${tenantId}:${payload?.conversation?.id || payload?.conversation_id}:${
+      const tenant = (await c.query(
+        `SELECT active,active_channel,connection_revision,summary_idle_minutes
+        FROM tenants WHERE id=$1`,
+        [tenantId],
+      )).rows[0];
+
+      if (!tenant?.active || tenant.active_channel !== 'chatwoot') {
+        return {
+          queued: false,
+          duplicate: false,
+          inactive: true,
+          connectionRevision: Number(tenant?.connection_revision || 0),
+          summaryIdleMinutes: Number(tenant?.summary_idle_minutes) || 15,
+        };
+      }
+
+      const eventId = `${tenantId}:${
+        delivery
+        || `${payload?.conversation?.id || payload?.conversation_id}:${
           payload?.message?.id || payload?.id
-        }`;
+        }`
+      }`;
       const result = await c.query(
         'INSERT INTO webhook_events(tenant_id,delivery_id,payload) VALUES($1,$2,$3) ON CONFLICT(delivery_id) DO NOTHING RETURNING id',
         [tenantId, eventId, JSON.stringify(payload)],
       );
 
-      return Boolean(result.rowCount);
+      return {
+        queued: Boolean(result.rowCount),
+        duplicate: !result.rowCount,
+        connectionRevision: Number(tenant.connection_revision),
+        summaryIdleMinutes: Number(tenant.summary_idle_minutes) || 15,
+      };
     });
 
-    if (match) {
+    if (result.queued) {
       const { PgBoss } = await import('pg-boss');
-      const boss = new PgBoss({ connectionString: process.env.DATABASE_URL });
+      const boss = new PgBoss({ connectionString: createDatabaseConnectionString() });
 
       await boss.start();
-      await boss.send('chatwoot-message', { tenantId, payload }, {
-        singletonKey: delivery || `${payload?.conversation?.id}:${payload?.id}`,
+      await boss.createQueue('chatwoot-message');
+      await boss.createQueue('idle-summary');
+      const jobData = {
+        tenantId,
+        payload,
+        connectionRevision: result.connectionRevision,
+      };
+
+      await boss.send('chatwoot-message', jobData, {
+        singletonKey: `${tenantId}:${delivery || `${payload?.conversation?.id}:${payload?.id}`}`,
       });
       const message = payload?.message || payload;
 
       if (!message?.private) {
-        await boss.send('idle-summary', { tenantId, payload }, {
-          startAfter: '15 minutes',
+        await boss.send('idle-summary', jobData, {
+          startAfter: `${result.summaryIdleMinutes} minutes`,
           singletonKey: `idle:${tenantId}:${
             payload?.conversation?.id || payload?.conversation_id
           }:${message?.id || Date.now()}`,
@@ -336,7 +605,11 @@ export class PortalService {
       }
       await boss.stop();
     }
-    return { accepted: true, duplicate: !match };
+    return {
+      accepted: true,
+      duplicate: result.duplicate,
+      ...(result.inactive ? { ignored: true, reason: 'assistant_channel_inactive' } : {}),
+    };
   }
 
   async uploadKnowledge(session: Session, file: Express.Multer.File) {
@@ -363,9 +636,10 @@ export class PortalService {
 
     await writeFile(path, file.buffer);
     const { PgBoss } = await import('pg-boss');
-    const boss = new PgBoss({ connectionString: process.env.DATABASE_URL });
+    const boss = new PgBoss({ connectionString: createDatabaseConnectionString() });
 
     await boss.start();
+    await boss.createQueue('index-source');
     await boss.send('index-source', { tenantId: session.tenantId, sourceId, path });
     await boss.stop();
     return { id: sourceId, name: file.originalname, status: 'queued' };
