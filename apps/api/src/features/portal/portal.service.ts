@@ -6,6 +6,7 @@ import { DbService } from '../../database/db.service';
 import { createDatabaseConnectionString } from '../../database/pool';
 import { decryptSecret, encryptSecret } from '../../database/secret-box';
 import { Session } from '../auth/auth';
+import { getChatwootWebhookUrl } from './chatwoot-webhook-url';
 
 @Injectable()
 export class PortalService {
@@ -69,6 +70,7 @@ export class PortalService {
       tenant: rows.rows[0],
       integrations,
       platformAiAvailable: Boolean(process.env.PLATFORM_OPENAI_API_KEY?.trim()),
+      chatwootWebhookUrl: getChatwootWebhookUrl(session.tenantId!),
     };
   }
 

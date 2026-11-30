@@ -9,4 +9,4 @@ RUN npm run build --workspace @veribot/web
 FROM nginx:alpine
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
-EXPOSE 80
+EXPOSE 80 8081

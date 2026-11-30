@@ -141,7 +141,7 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
   }
 
   const selectedInboxes = inboxes.filter(inbox => inbox.selected).length;
-  const webhookUrl = `${window.location.origin}/webhooks/chatwoot/${setup?.tenant?.id || ''}`;
+  const webhookUrl = setup?.chatwootWebhookUrl || '';
 
   return (
     <div className='channel-page'>
@@ -339,13 +339,20 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
           <div className='channel-webhook-box'>
             <div>
               <b>Chatwoot webhook URL</b>
-              <small>Configure message-created events to POST to this address.</small>
-              <code>{webhookUrl}</code>
+              <small>
+                {webhookUrl
+                  ? 'Configure message-created events to POST to this address.'
+                  : 'Set a public HTTPS callback origin to connect Chatwoot from local HTTP.'}
+              </small>
+              <code>{webhookUrl || 'Public webhook URL is not configured'}</code>
             </div>
             <button
               className='secondary'
               type='button'
+              disabled={!webhookUrl}
               onClick={() => {
+                if (!webhookUrl) return;
+
                 void navigator.clipboard.writeText(webhookUrl);
                 notice('Webhook URL copied');
               }}

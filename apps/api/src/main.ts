@@ -5,8 +5,10 @@ import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { ClientApiModule } from './features/client-api/client-api.module';
 import { OpenApiDocumentService } from './features/client-api/openapi-document.service';
+import { validateChatwootWebhookPublicOrigin } from './features/portal/chatwoot-webhook-url';
 
 async function bootstrap() {
+  validateChatwootWebhookPublicOrigin();
   const app = await NestFactory.create(AppModule, { rawBody: true });
 
   app.enableCors({

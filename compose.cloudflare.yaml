@@ -1,0 +1,20 @@
+services:
+  api:
+    environment:
+      CHATWOOT_WEBHOOK_PUBLIC_ORIGIN: ${CHATWOOT_WEBHOOK_PUBLIC_ORIGIN:?Set CHATWOOT_WEBHOOK_PUBLIC_ORIGIN to the public HTTPS callback origin}
+    ports: !override
+      - "127.0.0.1:${PORT:-3000}:3000"
+
+  web:
+    ports: !override
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+    networks:
+      default: {}
+      chatwoot_tunnel:
+        aliases:
+          - veribot
+
+networks:
+  chatwoot_tunnel:
+    external: true
+    name: chatwoot-tunnel

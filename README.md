@@ -21,6 +21,14 @@ The API applies numbered SQL migrations from `infra/migrations` on startup and r
 
 On a managed VPS, create `.env` with production secrets, then run `docker compose up -d --build`. Place a TLS reverse proxy in front of the `web` and `api` services. Use a strong `POSTGRES_PASSWORD`, keep PostgreSQL private, and back up the database and `veribot-uploads` volume. The Chatwoot webhook URL is `/webhooks/chatwoot/{tenant-id}`. Configure the tenant-specific Chatwoot webhook signing secret in VeriBot.
 
+### Development access through the existing Cloudflare Tunnel
+
+Set `CHATWOOT_WEBHOOK_PUBLIC_ORIGIN=https://dev-veribot-webhooks.veridatapro.com` in `.env`, then start VeriBot with `docker compose -f compose.yaml -f compose.cloudflare.yaml up -d --build`. The overlay keeps the local portal at `http://localhost:8080` and API at `http://localhost:3000`, bound to loopback. Only the web container joins the external `chatwoot-tunnel` network, where it is reachable as `veribot`.
+
+Create a Cloudflare Access application for `dev-veribot.veridatapro.com` that allows only the project owner's email, and enable Protect with Access on its published route to `http://veribot:80`. Publish `dev-veribot-webhooks.veridatapro.com` to `http://veribot:8081` without an Access browser challenge. Configure one signed Chatwoot account webhook for `message_created` with the callback URL shown in VeriBot. Attach the Agent Bot to the chosen inbox for outgoing reply identity, and do not configure a second callback sender for the same event.
+
+The existing `cloudflare` container must be attached to `chatwoot-tunnel`. If it is recreated and is no longer attached, run `docker network connect chatwoot-tunnel cloudflare` after the container starts. Cloudflare's tunnel routes use the `veribot` web alias and continue to route Chatwoot to `http://chatwoot:3000`.
+
 ## Current pilot behavior
 
 - Email/password sign-in with a platform-admin bootstrap account and tenant provisioning.
