@@ -262,20 +262,22 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
                 placeholder='The bot assigned to these conversations'
               />
             </label>
-            <label className='field'>
-              API access token<input
+            <div className='field'>
+              <div className='credential-label'><label htmlFor='chatwoot-user-token'>Chatwoot user access token</label><details className='credential-help'><summary aria-label='Where to find the Chatwoot user access token'>?</summary><p>In Chatwoot, open your profile settings and copy your user access token. Use a user who can access this account and its inboxes. The Agent Bot token cannot load inboxes.</p></details></div>
+              <input id='chatwoot-user-token'
                 type='password'
                 autoComplete='new-password'
                 value={apiToken}
                 onChange={event => setApiToken(event.target.value)}
                 placeholder={isConnected
                   ? 'Saved securely. Leave blank to keep it.'
-                  : 'Paste the account API token'}
+                  : 'Paste your Chatwoot user access token'}
               />
               <small>Encrypted on save. VeriBot never displays saved tokens.</small>
-            </label>
-            <label className='field'>
-              Webhook signing secret<input
+            </div>
+            <div className='field'>
+              <div className='credential-label'><label htmlFor='chatwoot-webhook-secret'>Webhook signing secret</label><details className='credential-help'><summary aria-label='Where to find the webhook signing secret'>?</summary><p>Copy the signing secret from the Chatwoot webhook that sends events to the URL below. The secret must match the configured webhook sender.</p></details></div>
+              <input id='chatwoot-webhook-secret'
                 type='password'
                 autoComplete='new-password'
                 value={webhookSecret}
@@ -285,7 +287,7 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
                   : 'Use the secret configured in Chatwoot'}
               />
               <small>Used to verify that incoming events came from Chatwoot.</small>
-            </label>
+            </div>
           </div>
           <div className='channel-inboxes-header'>
             <div>
