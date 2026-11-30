@@ -3,7 +3,15 @@ import { ArrowRight, Check, CircleHelp, Cloud, Link2, LoaderCircle, MessageSquar
 import { api } from '../../shared/api/client';
 import './AssistantChannelPage.css';
 
-type Inbox = { id: string; name: string; channel: string; selected: boolean; };
+type Account = { id: string; name: string; };
+type AgentBot = { id: string; name: string; };
+type Inbox = {
+  id: string;
+  name: string;
+  channel: string;
+  agentBot: AgentBot | null;
+  selected: boolean;
+};
 
 type Props = {
   setup: any;
@@ -16,10 +24,13 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
   const integration = setup?.integrations?.find((item: any) => item.provider === 'chatwoot');
   const isConnected = integration?.status === 'connected';
   const isActive = setup?.tenant?.active_channel === 'chatwoot';
+  const isAgentBotConnection = integration?.config?.callbackMode === 'agent_bot';
   const [baseUrl, setBaseUrl] = useState('https://app.chatwoot.com');
   const [accountId, setAccountId] = useState('');
-  const [agentBotId, setAgentBotId] = useState('');
-  const [apiToken, setApiToken] = useState('');
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [accountDiscoverySupported, setAccountDiscoverySupported] = useState<boolean | null>(null);
+  const [userApiToken, setUserApiToken] = useState('');
+  const [agentBotAccessToken, setAgentBotAccessToken] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [inboxes, setInboxes] = useState<Inbox[]>([]);
   const [loadingInboxes, setLoadingInboxes] = useState(false);
@@ -30,11 +41,12 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
   useEffect(() => {
     setBaseUrl(integration?.config?.baseUrl || 'https://app.chatwoot.com');
     setAccountId(integration?.config?.accountId || '');
-    setAgentBotId(integration?.config?.agentBotId || '');
+    setAccounts([]);
+    setAccountDiscoverySupported(null);
+    setInboxes([]);
   }, [
     integration?.config?.baseUrl,
     integration?.config?.accountId,
-    integration?.config?.agentBotId,
   ]);
 
   const progress = useMemo(() => {
@@ -63,30 +75,32 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
     return Math.round(complete / 5 * 100);
   }, [setup]);
 
-  const discoverInboxes = useCallback(async (silent = false) => {
+  const discoverInboxes = useCallback(async (silent = false, requestedAccountId = accountId) => {
     setLoadingInboxes(true);
     setError('');
 
     try {
       const result = await api('/api/integrations/chatwoot/discover', {
         method: 'POST',
-        body: JSON.stringify({ config: { baseUrl, accountId }, apiToken }),
+        body: JSON.stringify({
+          config: { baseUrl, accountId: requestedAccountId },
+          userApiToken,
+        }),
       });
 
+      setAccounts(result.accounts || []);
+      setAccountDiscoverySupported(Boolean(result.accountDiscoverySupported));
+      setAccountId(result.selectedAccountId || '');
       setInboxes(result.inboxes || []);
       if (!silent) notice(`Loaded ${result.inboxes?.length || 0} inboxes from Chatwoot`);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Could not load Chatwoot inboxes.';
 
-      if (!silent) setError(message);
+      setError(message);
     } finally {
       setLoadingInboxes(false);
     }
-  }, [accountId, apiToken, baseUrl, notice]);
-
-  useEffect(() => {
-    if (isConnected && accountId) void discoverInboxes(true);
-  }, [isConnected, accountId, discoverInboxes]);
+  }, [accountId, baseUrl, notice, userApiToken]);
 
   async function saveChatwoot() {
     setSaving(true);
@@ -99,15 +113,15 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
           config: {
             baseUrl,
             accountId,
-            agentBotId,
             inboxIds: inboxes.filter(inbox => inbox.selected).map(inbox => inbox.id),
           },
-          apiToken,
+          userApiToken,
+          agentBotAccessToken,
           webhookSecret,
-          agentBotId,
         }),
       });
-      setApiToken('');
+      setUserApiToken('');
+      setAgentBotAccessToken('');
       setWebhookSecret('');
       await refresh();
       notice('Chatwoot settings saved securely');
@@ -141,6 +155,13 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
   }
 
   const selectedInboxes = inboxes.filter(inbox => inbox.selected).length;
+  const selectedInboxRecords = inboxes.filter(inbox => inbox.selected);
+  const selectedAgentBotIds = new Set(
+    selectedInboxRecords.flatMap(inbox => inbox.agentBot ? [inbox.agentBot.id] : []),
+  );
+  const selectedInboxesReady = selectedInboxes > 0
+    && selectedInboxRecords.every(inbox => inbox.agentBot)
+    && selectedAgentBotIds.size === 1;
   const webhookUrl = setup?.chatwootWebhookUrl || '';
 
   return (
@@ -166,7 +187,12 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
         </div>
       </section>
 
-      {error && <p className='channel-error' role='alert'>{error}</p>}
+      {error && (
+        <div className='channel-error'>
+          <p role='alert'>{error}</p>
+          <button type='button' onClick={() => setError('')}>Dismiss</button>
+        </div>
+      )}
 
       <section className='channel-options' aria-label='Assistant channels'>
         <article className={`channel-option ${isActive ? 'is-active' : ''}`}>
@@ -234,74 +260,174 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
             </div>
           </div>
           <p className='channel-helper'>
-            Connect your account, choose the inboxes VeriBot can answer, and copy the webhook URL
-            below.
+            Use a Chatwoot user token to find accounts and inboxes, then connect the Agent Bot that
+            will receive events and send VeriBot replies.
           </p>
           <div className='channel-form-grid'>
             <label className='field'>
               Chatwoot URL<input
                 type='url'
                 value={baseUrl}
-                onChange={event => setBaseUrl(event.target.value)}
+                onChange={event => {
+                  setBaseUrl(event.target.value);
+                  setAccountId('');
+                  setAccounts([]);
+                  setAccountDiscoverySupported(null);
+                  setInboxes([]);
+                }}
                 placeholder='https://app.chatwoot.com'
               />
             </label>
-            <label className='field'>
-              Account ID<input
-                inputMode='numeric'
-                value={accountId}
-                onChange={event => setAccountId(event.target.value)}
-                placeholder='Your Chatwoot account ID'
-              />
-            </label>
-            <label className='field'>
-              Agent Bot ID<input
-                inputMode='numeric'
-                value={agentBotId}
-                onChange={event => setAgentBotId(event.target.value)}
-                placeholder='The bot assigned to these conversations'
-              />
-            </label>
+            {accountDiscoverySupported === true && accounts.length > 1 && (
+              <label className='field' htmlFor='chatwoot-account'>
+                Chatwoot account<select
+                  id='chatwoot-account'
+                  value={accountId}
+                  onChange={event => {
+                    const selectedAccountId = event.target.value;
+
+                    setAccountId(selectedAccountId);
+                    setInboxes([]);
+                    if (selectedAccountId) {
+                      void discoverInboxes(true, selectedAccountId);
+                    }
+                  }}
+                >
+                  <option value=''>Choose an account</option>
+                  {accounts.map(account => (
+                    <option key={account.id} value={account.id}>{account.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {accountDiscoverySupported === true && accounts.length === 1 && (
+              <div className='field channel-account-summary'>
+                <span>Chatwoot account</span>
+                <b>{accounts[0].name}</b>
+                <small>Account ID {accounts[0].id} was found from your user token.</small>
+              </div>
+            )}
+            {accountDiscoverySupported === false && (
+              <label className='field'>
+                Account ID<input
+                  inputMode='numeric'
+                  value={accountId}
+                  onChange={event => {
+                    setAccountId(event.target.value);
+                    setInboxes([]);
+                  }}
+                  placeholder='Enter the numeric account ID'
+                />
+                <small>
+                  This Chatwoot version does not expose account discovery, so enter it once.
+                </small>
+              </label>
+            )}
             <div className='field'>
-              <div className='credential-label'><label htmlFor='chatwoot-user-token'>Chatwoot user access token</label><details className='credential-help'><summary aria-label='Where to find the Chatwoot user access token'>?</summary><p>In Chatwoot, open your profile settings and copy your user access token. Use a user who can access this account and its inboxes. The Agent Bot token cannot load inboxes.</p></details></div>
-              <input id='chatwoot-user-token'
+              <div className='credential-label'>
+                <label htmlFor='chatwoot-user-token'>Chatwoot user access token</label>
+                <details className='credential-help'>
+                  <summary aria-label='Where to find the Chatwoot user access token'>?</summary>
+                  <p>
+                    In Chatwoot, open your profile menu, choose Profile Settings, then copy the
+                    Access Token. It must belong to a user who can access the account. Do not paste
+                    the Agent Bot token here.
+                  </p>
+                </details>
+              </div>
+              <input
+                id='chatwoot-user-token'
                 type='password'
                 autoComplete='new-password'
-                value={apiToken}
-                onChange={event => setApiToken(event.target.value)}
+                value={userApiToken}
+                onChange={event => {
+                  setUserApiToken(event.target.value);
+                  setAccountId('');
+                  setAccounts([]);
+                  setAccountDiscoverySupported(null);
+                  setInboxes([]);
+                }}
                 placeholder={isConnected
                   ? 'Saved securely. Leave blank to keep it.'
                   : 'Paste your Chatwoot user access token'}
               />
-              <small>Encrypted on save. VeriBot never displays saved tokens.</small>
+              <small>
+                Used to list inboxes, read history, and add private notes. Encrypted on save.
+              </small>
             </div>
             <div className='field'>
-              <div className='credential-label'><label htmlFor='chatwoot-webhook-secret'>Webhook signing secret</label><details className='credential-help'><summary aria-label='Where to find the webhook signing secret'>?</summary><p>Copy the signing secret from the Chatwoot webhook that sends events to the URL below. The secret must match the configured webhook sender.</p></details></div>
-              <input id='chatwoot-webhook-secret'
+              <div className='credential-label'>
+                <label htmlFor='chatwoot-agent-bot-token'>Agent Bot access token</label>
+                <details className='credential-help'>
+                  <summary aria-label='Where to find the Agent Bot access token'>?</summary>
+                  <p>
+                    Copy the Access Token for the same bot you assign to the selected inboxes. In
+                    Chatwoot, open Settings, then Bots, and use that bot’s token. VeriBot uses it to
+                    send replies as the Agent Bot.
+                  </p>
+                </details>
+              </div>
+              <input
+                id='chatwoot-agent-bot-token'
+                type='password'
+                autoComplete='new-password'
+                value={agentBotAccessToken}
+                onChange={event => setAgentBotAccessToken(event.target.value)}
+                placeholder={isConnected && isAgentBotConnection
+                  ? 'Saved securely. Leave blank to keep it.'
+                  : isConnected
+                  ? 'Required to upgrade this older connection'
+                  : 'Paste the selected Agent Bot access token'}
+              />
+              <small>Different from your user token. Replies are sent as this bot.</small>
+            </div>
+            <div className='field'>
+              <div className='credential-label'>
+                <label htmlFor='chatwoot-webhook-secret'>Agent Bot webhook secret</label>
+                <details className='credential-help'>
+                  <summary aria-label='Where to find the Agent Bot webhook secret'>?</summary>
+                  <p>
+                    In Chatwoot, open Settings, then Bots, and copy the webhook secret for the
+                    selected Agent Bot. It verifies events sent to that bot’s outgoing URL. If
+                    switching from an account webhook, replace the old secret with this one.
+                  </p>
+                </details>
+              </div>
+              <input
+                id='chatwoot-webhook-secret'
                 type='password'
                 autoComplete='new-password'
                 value={webhookSecret}
                 onChange={event => setWebhookSecret(event.target.value)}
-                placeholder={isConnected
+                placeholder={isConnected && isAgentBotConnection
                   ? 'Saved securely. Leave blank to keep it.'
-                  : 'Use the secret configured in Chatwoot'}
+                  : isConnected
+                  ? 'Required to upgrade this older connection'
+                  : 'Paste the selected Agent Bot webhook secret'}
               />
-              <small>Used to verify that incoming events came from Chatwoot.</small>
+              <small>Encrypted and used to verify the Agent Bot callback.</small>
             </div>
           </div>
+          {isConnected && !isAgentBotConnection && (
+            <p className='channel-migration-note' role='status'>
+              This workspace uses the older account-webhook setup. To migrate safely, pause the
+              assistant, save the Agent Bot access token and webhook secret here, set the bot URL
+              below in Chatwoot, remove the old account webhook, then reactivate the assistant.
+            </p>
+          )}
           <div className='channel-inboxes-header'>
             <div>
               <b>Allowed inboxes</b>
-              <small>Only selected inboxes can trigger automatic replies.</small>
+              <small>Use one assigned Agent Bot for all selected inboxes.</small>
             </div>
             <button
               className='secondary'
               type='button'
-              disabled={loadingInboxes || !accountId}
+              disabled={loadingInboxes || !baseUrl.trim()}
               onClick={() => void discoverInboxes()}
             >
               {loadingInboxes ? <LoaderCircle className='spin' size={15} /> : <Link2 size={15} />}
-              {loadingInboxes ? 'Loading…' : 'Load inboxes'}
+              {loadingInboxes ? 'Loading…' : 'Find accounts and inboxes'}
             </button>
           </div>
           {inboxes.length > 0
@@ -323,7 +449,11 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
                     />
                     <span>
                       <b>{inbox.name}</b>
-                      <small>{inbox.channel} · ID {inbox.id}</small>
+                      <small>
+                        {inbox.channel} · ID {inbox.id} · {inbox.agentBot
+                          ? `Agent Bot: ${inbox.agentBot.name}`
+                          : 'No Agent Bot assigned'}
+                      </small>
                     </span>
                   </label>
                 ))}
@@ -333,17 +463,34 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
               <div className='channel-empty-inboxes'>
                 <CircleHelp size={17} />
                 <span>
-                  <b>Load inboxes to continue</b>
-                  <small>Your credentials are checked before inbox choices appear.</small>
+                  <b>{accountId ? 'No inboxes found' : 'Find your Chatwoot accounts'}</b>
+                  <small>
+                    {accountDiscoverySupported === false && !accountId
+                      ? 'Enter the account ID above, then load inboxes.'
+                      : accountDiscoverySupported === true && accounts.length > 1 && !accountId
+                      ? 'Choose an account above to load its inboxes.'
+                      : 'Your user token is checked before inbox choices appear.'}
+                  </small>
                 </span>
               </div>
             )}
+          {selectedInboxes > 0 && !selectedInboxesReady && (
+            <p className='channel-inbox-warning' role='status'>
+              {selectedInboxRecords.some(inbox =>
+                  !inbox.agentBot
+                )
+                ? 'Assign an Agent Bot to every selected inbox in Chatwoot.'
+                : 'Selected inboxes use different Agent Bots. Choose inboxes assigned to the same bot.'}
+            </p>
+          )}
           <div className='channel-webhook-box'>
             <div>
-              <b>Chatwoot webhook URL</b>
+              <b>Agent Bot callback URL</b>
               <small>
                 {webhookUrl
-                  ? 'Configure message-created events to POST to this address.'
+                  ? isAgentBotConnection
+                    ? 'Set this as the Agent Bot outgoing URL and assign that bot to the selected inboxes. Do not also add an account-level message-created webhook.'
+                    : 'Set this as the Agent Bot outgoing URL and assign that bot to the selected inboxes. Keep only one callback sender for message-created events.'
                   : 'Set a public HTTPS callback origin to connect Chatwoot from local HTTP.'}
               </small>
               <code>{webhookUrl || 'Public webhook URL is not configured'}</code>
@@ -369,7 +516,7 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
             <button
               className='primary'
               type='button'
-              disabled={saving || loadingInboxes || selectedInboxes === 0}
+              disabled={saving || loadingInboxes || !selectedInboxesReady}
               onClick={() => void saveChatwoot()}
             >
               {saving ? 'Saving…' : 'Save Chatwoot setup'} <ArrowRight size={15} />
@@ -377,8 +524,8 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
           </div>
           <p className='channel-note'>
             <Unplug size={14} />{' '}
-            Saving a connection does not activate it. Select and save at least one inbox, then
-            activate Chatwoot above.
+            Saving a connection does not activate it. Set this callback URL in Chatwoot, assign the
+            same bot to the selected inboxes, then activate Chatwoot above.
           </p>
         </article>
 
@@ -399,7 +546,7 @@ export function AssistantChannelPage({ setup, refresh, notice, setSection }: Pro
             <button
               className='primary full'
               type='button'
-              disabled={selectingChannel || isActive || !isConnected || selectedInboxes === 0}
+              disabled={selectingChannel || isActive || !isConnected}
               onClick={() => void activate('chatwoot')}
             >
               {selectingChannel

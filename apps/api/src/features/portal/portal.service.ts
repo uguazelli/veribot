@@ -5,12 +5,17 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { DbService } from '../../database/db.service';
 import { createDatabaseConnectionString } from '../../database/pool';
 import { decryptSecret, encryptSecret } from '../../database/secret-box';
+import { ChatwootApiClient, ChatwootApiError, ChatwootEndpointUnsupportedError, ChatwootInvalidResponseError, ChatwootNetworkError } from '../integrations/chatwoot-api.client';
 import { Session } from '../auth/auth';
 import { getChatwootWebhookUrl } from './chatwoot-webhook-url';
 
 @Injectable()
 export class PortalService {
-  constructor(private readonly db: DbService) {}
+  constructor(
+    private readonly db: DbService,
+    private readonly chatwootApi: ChatwootApiClient,
+  ) {}
+
   async login(email: string, password: string) {
     const client = await this.db.pool.connect();
 
@@ -150,14 +155,83 @@ export class PortalService {
       ? JSON.parse(this.decrypt(current.encrypted_secret))
       : {};
     const baseUrl = this.validateChatwootBaseUrl(config.baseUrl || current?.config?.baseUrl);
-    const accountId = String(config.accountId || current?.config?.accountId || '').trim();
-    const apiToken = String(body.apiToken || currentSecret.apiToken || '').trim();
+    const requestedAccountId = String(
+      config.accountId !== undefined ? config.accountId : current?.config?.accountId || '',
+    ).trim();
+    const userApiToken = String(
+      body.userApiToken || body.apiToken || currentSecret.userApiToken || currentSecret.apiToken
+        || '',
+    ).trim();
 
-    if (!accountId || !apiToken) {
-      throw new BadRequestException('Add the account ID and API token before loading inboxes.');
+    if (!userApiToken) {
+      throw new BadRequestException(
+        'Enter a Chatwoot user access token from Profile settings. The Agent Bot token cannot discover accounts or inboxes.',
+      );
     }
 
-    const response = await this.requestChatwootInboxes(baseUrl, accountId, apiToken);
+    let accounts: { id: string; name: string; }[] = [];
+    let accountDiscoverySupported = true;
+
+    try {
+      accounts = await this.chatwootApi.listAccounts(baseUrl, userApiToken);
+    } catch (error) {
+      if (!(error instanceof ChatwootEndpointUnsupportedError)) {
+        throw this.chatwootError(error);
+      }
+      accountDiscoverySupported = false;
+    }
+
+    if (accountDiscoverySupported && !accounts.length) {
+      throw new BadRequestException(
+        'This Chatwoot user has no available accounts. Ask a Chatwoot administrator to add the user to an account.',
+      );
+    }
+
+    let accountId = requestedAccountId;
+
+    if (accountDiscoverySupported) {
+      const selectedAccount = accounts.find(account => account.id === accountId);
+
+      if (accountId && !selectedAccount) {
+        throw new BadRequestException(
+          'This Chatwoot user token cannot access the selected account. Choose one of the discovered accounts.',
+        );
+      }
+      if (!accountId && accounts.length === 1) accountId = accounts[0].id;
+      if (!accountId && accounts.length > 1) {
+        return {
+          accounts,
+          accountDiscoverySupported,
+          needsAccountSelection: true,
+          needsManualAccountId: false,
+          selectedAccountId: null,
+          selectedAccountName: null,
+          inboxes: [],
+        };
+      }
+    } else if (!accountId) {
+      return {
+        accounts: [],
+        accountDiscoverySupported,
+        needsAccountSelection: false,
+        needsManualAccountId: true,
+        selectedAccountId: null,
+        selectedAccountName: null,
+        inboxes: [],
+      };
+    } else if (!/^\d+$/.test(accountId)) {
+      throw new BadRequestException('Enter the numeric Chatwoot account ID.');
+    }
+
+    const selectedAccount = accounts.find(account => account.id === accountId);
+    let remoteInboxes: Awaited<ReturnType<ChatwootApiClient['listInboxes']>>;
+
+    try {
+      remoteInboxes = await this.chatwootApi.listInboxes(baseUrl, accountId, userApiToken);
+    } catch (error) {
+      throw this.chatwootError(error);
+    }
+
     const previous = await this.db.tenant(
       session.tenantId!,
       async c =>
@@ -165,17 +239,63 @@ export class PortalService {
           session.tenantId,
         ])).rows,
     );
-    const enabledById = new Map(
-      previous.map((inbox: any) => [String(inbox.external_id), inbox.enabled]),
+    const connectionChanged = Boolean(
+      current && (
+        String(current.config?.accountId || '') !== accountId
+        || String(current.config?.baseUrl || '') !== baseUrl
+      ),
     );
-    const configuredIds = new Set(this.selectedChatwootInboxIds(current?.config?.inboxIds));
-    const legacyAll = Boolean(current && !configuredIds.size && !previous.length);
+    const enabledById = new Map(
+      (connectionChanged ? [] : previous)
+        .map((inbox: any) => [String(inbox.external_id), inbox.enabled]),
+    );
+    const configuredIds = new Set(
+      connectionChanged ? [] : this.selectedChatwootInboxIds(current?.config?.inboxIds),
+    );
+    const legacyAll = Boolean(
+      current && !connectionChanged && !configuredIds.size && !previous.length,
+    );
+    const inboxesWithBots: Array<{
+      id: string;
+      name: string;
+      channel: string;
+      agentBot: { id: string; name: string; } | null;
+    }> = [];
+
+    for (let index = 0; index < remoteInboxes.length; index += 5) {
+      const batch = remoteInboxes.slice(index, index + 5);
+      const mapped = await Promise.all(batch.map(async inbox => {
+        let agentBot: { id: string; name: string; } | null;
+
+        try {
+          agentBot = await this.chatwootApi.getInboxAgentBot(
+            baseUrl,
+            accountId,
+            inbox.id,
+            userApiToken,
+          );
+        } catch (error) {
+          throw this.chatwootError(error);
+        }
+
+        return { ...inbox, agentBot };
+      }));
+
+      inboxesWithBots.push(...mapped);
+    }
 
     return {
-      inboxes: response.map((inbox: any) => ({
-        id: String(inbox.id),
-        name: String(inbox.name || `Inbox ${inbox.id}`),
-        channel: this.chatwootChannel(inbox),
+      accounts,
+      accountDiscoverySupported,
+      needsAccountSelection: false,
+      needsManualAccountId: !accountDiscoverySupported && !accountId,
+      selectedAccountId: accountId,
+      selectedAccountName: selectedAccount?.name || null,
+      inboxes: inboxesWithBots.map(inbox => ({
+        id: inbox.id,
+        name: inbox.name,
+        channel: inbox.channel,
+        agentBot: inbox.agentBot,
         selected: enabledById.get(String(inbox.id))
           ?? (configuredIds.size ? configuredIds.has(String(inbox.id)) : legacyAll),
       })),
@@ -234,41 +354,105 @@ export class PortalService {
     const savedSecrets = current?.encrypted_secret
       ? JSON.parse(this.decrypt(current.encrypted_secret))
       : {};
+    const isAgentBotConnection = current?.config?.callbackMode === 'agent_bot';
     const baseUrl = this.validateChatwootBaseUrl(config.baseUrl || current?.config?.baseUrl);
-    const accountId = String(config.accountId || current?.config?.accountId || '').trim();
-    const agentBotId = String(body.agentBotId || config.agentBotId || savedSecrets.agentBotId || '')
-      .trim();
-    const apiToken = String(body.apiToken || savedSecrets.apiToken || '').trim();
-    const webhookSecret = String(body.webhookSecret || savedSecrets.webhookSecret || '').trim();
+    const userApiToken = String(
+      body.userApiToken || body.apiToken || savedSecrets.userApiToken || savedSecrets.apiToken
+        || '',
+    ).trim();
+    const agentBotAccessToken = String(
+      body.agentBotAccessToken || (isAgentBotConnection ? savedSecrets.agentBotAccessToken : '')
+        || '',
+    ).trim();
+    const webhookSecret = String(
+      body.webhookSecret || (isAgentBotConnection ? savedSecrets.webhookSecret : '') || '',
+    ).trim();
 
-    if (!accountId || !agentBotId || !apiToken || !webhookSecret) {
+    if (!userApiToken || !agentBotAccessToken || !webhookSecret) {
       throw new BadRequestException(
-        'Account ID, Agent Bot ID, API token, and signing secret are required.',
+        'A user access token, the assigned Agent Bot access token, and that bot’s webhook secret are required.',
       );
     }
 
-    const remoteInboxes = await this.requestChatwootInboxes(baseUrl, accountId, apiToken);
+    const discovery = await this.discoverChatwoot(session, {
+      config: { baseUrl, accountId: config.accountId },
+      userApiToken,
+    });
+    const accountId = String(discovery.selectedAccountId || '').trim();
+
+    if (!accountId || discovery.needsAccountSelection || discovery.needsManualAccountId) {
+      throw new BadRequestException('Load and select a Chatwoot account before saving.');
+    }
+
     const selectedIds = this.selectedChatwootInboxIds(config.inboxIds);
     const existingLegacyConfig = current?.config || {};
+    const connectionChanged = Boolean(
+      current && (
+        String(current.config?.accountId || '') !== accountId
+        || String(current.config?.baseUrl || '') !== baseUrl
+      ),
+    );
     const effectiveIds = selectedIds.length
       ? selectedIds
-      : current && this.selectedChatwootInboxIds(existingLegacyConfig.inboxIds).length === 0
-      ? remoteInboxes.map((inbox: any) => String(inbox.id))
+      : current
+          && !connectionChanged
+          && this.selectedChatwootInboxIds(existingLegacyConfig.inboxIds).length === 0
+      ? discovery.inboxes.map((inbox: any) => String(inbox.id))
       : [];
     const selectedSet = new Set(effectiveIds);
-    const knownIds = new Set(remoteInboxes.map((inbox: any) => String(inbox.id)));
+    const availableInboxes = discovery.inboxes as Array<{
+      id: string;
+      name: string;
+      channel: string;
+      agentBot: { id: string; name: string; } | null;
+    }>;
+    const selectedInboxes = effectiveIds
+      .map(id => availableInboxes.find(inbox => inbox.id === id))
+      .filter(Boolean) as typeof availableInboxes;
 
     if (!effectiveIds.length) {
       throw new BadRequestException('Select at least one Chatwoot inbox.');
     }
-    if (effectiveIds.some(id => !knownIds.has(id))) {
+    if (selectedInboxes.length !== effectiveIds.length) {
       throw new BadRequestException(
         'One or more selected inboxes do not belong to this Chatwoot account.',
       );
     }
 
-    const savedConfig = { baseUrl, accountId, agentBotId, inboxIds: effectiveIds };
-    const encryptedSecret = this.encrypt(JSON.stringify({ apiToken, webhookSecret, agentBotId }));
+    if (selectedInboxes.some(inbox => !inbox.agentBot)) {
+      throw new BadRequestException(
+        'Assign an Agent Bot to every selected inbox in Chatwoot before saving.',
+      );
+    }
+
+    const selectedAgentBots = new Map(
+      selectedInboxes.map(inbox => [inbox.agentBot!.id, inbox.agentBot!.name]),
+    );
+
+    if (selectedAgentBots.size !== 1) {
+      throw new BadRequestException(
+        'Selected inboxes must use the same Agent Bot. Use one bot token per VeriBot workspace.',
+      );
+    }
+
+    const [agentBotId, agentBotName] = [...selectedAgentBots.entries()][0];
+    const accountName = discovery.selectedAccountName || current?.config?.accountName || null;
+
+    const savedConfig = {
+      baseUrl,
+      accountId,
+      accountName,
+      agentBotId,
+      agentBotName,
+      callbackMode: 'agent_bot',
+      inboxIds: effectiveIds,
+    };
+    const encryptedSecret = this.encrypt(JSON.stringify({
+      userApiToken,
+      apiToken: userApiToken,
+      agentBotAccessToken,
+      webhookSecret,
+    }));
 
     await this.db.tenant(session.tenantId!, async c => {
       await c.query(
@@ -281,7 +465,7 @@ export class PortalService {
       );
       await c.query('UPDATE inboxes SET enabled=false WHERE tenant_id=$1', [session.tenantId]);
 
-      for (const inbox of remoteInboxes) {
+      for (const inbox of availableInboxes) {
         const externalId = String(inbox.id);
 
         await c.query(
@@ -292,8 +476,8 @@ export class PortalService {
           [
             session.tenantId,
             externalId,
-            String(inbox.name || `Inbox ${externalId}`),
-            this.chatwootChannel(inbox),
+            inbox.name,
+            inbox.channel,
             selectedSet.has(externalId),
           ],
         );
@@ -306,6 +490,46 @@ export class PortalService {
     });
 
     return this.setup(session);
+  }
+
+  private chatwootError(error: unknown) {
+    if (error instanceof ChatwootNetworkError) {
+      return new BadRequestException(
+        'Could not reach Chatwoot. Check the URL, network access, and that the server is running.',
+      );
+    }
+    if (error instanceof ChatwootInvalidResponseError) {
+      return new BadRequestException(
+        'Chatwoot returned an unexpected response. Check the URL points to the Chatwoot server.',
+      );
+    }
+    if (error instanceof ChatwootApiError) {
+      if (error.status === 401) {
+        return new BadRequestException(
+          'Chatwoot rejected the user access token. Use the token from Chatwoot Profile settings; an Agent Bot token cannot load accounts or inboxes.',
+        );
+      }
+      if (error.status === 403) {
+        return new BadRequestException(
+          'This Chatwoot user does not have permission to view the selected account or inboxes. Ask an account administrator to grant access.',
+        );
+      }
+      if (error.status === 404) {
+        return new BadRequestException(
+          'Chatwoot could not find the selected account or inbox. Check the account choice and try again.',
+        );
+      }
+      if (error.status >= 500) {
+        return new BadRequestException(
+          'Chatwoot is temporarily unavailable. Try again in a few minutes.',
+        );
+      }
+      return new BadRequestException(
+        'Chatwoot could not load this account. Check the user token and account access.',
+      );
+    }
+
+    return new BadRequestException('Could not load Chatwoot setup. Check the connection details.');
   }
 
   private validateChatwootBaseUrl(value: unknown) {
@@ -329,35 +553,6 @@ export class PortalService {
     return url.toString().replace(/\/$/, '');
   }
 
-  private async requestChatwootInboxes(baseUrl: string, accountId: string, apiToken: string) {
-    let response: Response;
-
-    try {
-      response = await fetch(
-        `${baseUrl}/api/v1/accounts/${encodeURIComponent(accountId)}/inboxes`,
-        {
-          headers: { api_access_token: apiToken },
-          signal: AbortSignal.timeout(10_000),
-        },
-      );
-    } catch {
-      throw new BadRequestException('Could not reach Chatwoot. Check the URL and try again.');
-    }
-
-    if (!response.ok) {
-      throw new BadRequestException('Chatwoot rejected the account ID or API token.');
-    }
-
-    const data = await response.json() as { payload?: unknown; } | unknown[];
-    const inboxes = Array.isArray(data)
-      ? data
-      : Array.isArray((data as any)?.payload)
-      ? (data as any).payload
-      : [];
-
-    return inboxes.filter((inbox: any) => inbox && inbox.id !== undefined);
-  }
-
   private selectedChatwootInboxIds(value: unknown) {
     const values = Array.isArray(value)
       ? value
@@ -366,16 +561,6 @@ export class PortalService {
       : [];
 
     return [...new Set(values.map(String).map(id => id.trim()).filter(Boolean))];
-  }
-
-  private chatwootChannel(inbox: Record<string, any>) {
-    const type = String(inbox.channel_type || inbox.channel || '').toLowerCase();
-
-    if (type.includes('whatsapp')) return 'WhatsApp';
-    if (type.includes('telegram')) return 'Telegram';
-    if (type.includes('email')) return 'Email';
-
-    return String(inbox.channel_type || 'Chatwoot');
   }
 
   async usage(session: Session) {

@@ -25,9 +25,11 @@ On a managed VPS, create `.env` with production secrets and the public webhook o
 
 Set `CHATWOOT_WEBHOOK_PUBLIC_ORIGIN=https://dev-veribot-webhooks.veridatapro.com` in `.env`, then start VeriBot with `docker compose up -d --build`. The local portal at `http://localhost:8080` and API at `http://localhost:3000` are bound to loopback. Only the web container joins the external `veribot.network` network, where it is reachable as `veribot`.
 
-Publish `dev-veribot.veridatapro.com` to `http://veribot:80` and `dev-veribot-webhooks.veridatapro.com` to `http://veribot:8081`. The webhook route must accept requests without an Access browser challenge. Configure one signed Chatwoot account webhook for `message_created` with the callback URL shown in VeriBot. Attach the Agent Bot to the chosen inbox for outgoing reply identity, and do not configure a second callback sender for the same event.
+Publish `dev-veribot.veridatapro.com` to `http://veribot:80` and `dev-veribot-webhooks.veridatapro.com` to `http://veribot:8081`. The webhook route must accept requests without an Access browser challenge. Configure the Agent Bot callback URL shown in VeriBot and assign that bot to the selected inboxes. Do not configure an account webhook for the same `message_created` event.
 
 The existing `cloudflare` container must be attached to `veribot.network`. If it is recreated and is no longer attached, run `docker network connect veribot.network cloudflare` after the container starts. Cloudflare's tunnel routes use the `veribot` web alias and continue to route Chatwoot to `http://chatwoot:3000`.
+
+Use a Chatwoot user access token to discover accounts and inboxes, and the assigned Agent Bot access token to send public replies. Existing account-webhook connections need a pause-and-migrate step before changing the saved webhook secret.
 
 ## Current pilot behavior
 

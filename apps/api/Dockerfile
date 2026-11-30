@@ -7,6 +7,7 @@ RUN npm install
 COPY apps/api apps/api
 COPY infra infra
 RUN npm run build --workspace @veribot/api
+RUN test -s /app/apps/api/dist/main.js && test -s /app/apps/api/dist/worker.js
 FROM node:24-alpine
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules

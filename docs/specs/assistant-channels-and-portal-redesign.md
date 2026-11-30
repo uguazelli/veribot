@@ -6,7 +6,7 @@ Chatwoot is currently presented as the only conversation entry point and its set
 
 ## Roles and behavior
 
-- A tenant administrator can configure Chatwoot account details, credentials, allowed inboxes, and webhook URL from one screen.
+- A tenant administrator can configure Chatwoot credentials, automatically discovered account and Agent Bot, allowed inboxes, and callback URL from one screen. See [Chatwoot setup discovery](chatwoot-setup-discovery.md) for the user-token and Agent Bot-token distinction and legacy migration steps.
 - A tenant administrator can select Chatwoot, Direct API, or pause the assistant. Only one channel is active at a time. Switching channels increments a connection revision so queued work from the previous channel is discarded.
 - Existing tenants with a connected Chatwoot integration remain on Chatwoot after migration. Empty legacy inbox configuration continues to mean all Chatwoot inboxes until the tenant saves an explicit selection.
 - A tenant administrator can select the platform OpenAI key or a workspace OpenAI key, and save a HubSpot private app token on the shared AI and CRM screen. This story stores the HubSpot credential; CRM contact and deal writes are not implemented here.
@@ -30,7 +30,7 @@ Chatwoot is currently presented as the only conversation entry point and its set
 ## Acceptance criteria
 
 - [x] The tenant portal offers Chatwoot, Direct API, and pause options with one active channel at a time.
-- [x] Chatwoot URL, account, Agent Bot, token, signing secret, inbox selection, and webhook URL appear together.
+- [x] Chatwoot URL, discovered account and Agent Bot, separate user and Agent Bot tokens, signing secret, inbox selection, and callback URL appear together.
 - [x] Chatwoot inboxes are fetched from the configured account and are stored as tenant-scoped inbox records.
 - [x] The Direct API reply route is permission-scoped, documented in OpenAPI, and linked from the developer page.
 - [x] Direct API requests are idempotent by message ID, reject changed payloads, and prevent concurrent turns in one conversation.

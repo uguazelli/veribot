@@ -2,45 +2,79 @@
 
 ## Problem
 
-Setting up Chatwoot currently asks users to find account and Agent Bot IDs before they can connect. The access token field also fails to distinguish a Chatwoot user token from an Agent Bot token. Make setup easier while retaining account isolation and reliable bot ownership.
+The previous setup asked users to find and type the Chatwoot account ID and Agent Bot ID, and used one API-token field for actions that need different credentials. This made the 400 error hard to diagnose and could misidentify the sender of public replies.
 
 ## Roles and behavior
 
-- A tenant admin enters a Chatwoot HTTPS URL and a Chatwoot user access token. Help beside each credential explains where to find it, which token type is needed, and which webhook sender's signing secret to copy. Help works with keyboard, touch, and small screens and never reveals stored credentials.
-- Discover the accounts available to the token through a supported Chatwoot API, checking the actual response for the deployed Chatwoot version. Automatically select a single account; offer an explicit choice when multiple accounts are available. If discovery is unsupported, provide a labeled manual account ID fallback.
-- Load inboxes only for the selected account. Show names and channels; preserve selections only if they still belong to that account. An account change clears stale inbox and bot selections.
-- Investigate Chatwoot's supported API and actual authorization behavior to determine whether the assigned bot can be discovered per inbox and which credential identifies outgoing bot messages. If available, display the assigned bot and derive its ID; otherwise provide a clear manual fallback. Never silently assume a bot ID or claim that a user-token sender field guarantees bot identity.
-- Save the verified account ID internally and continue to validate incoming events, histories, inboxes, and replies against that account and tenant. Preserve working existing configurations and encrypted credentials. Do not expose stored tokens or secrets in responses or logs.
-- Use the signing secret belonging to the configured webhook sender. Keep one callback sender for the same event to avoid duplicate deliveries. Explain the distinction between account webhooks and Agent Bot callbacks in the UI and setup documentation after confirming the supported deployment flow.
+- Tenant admins configure Chatwoot in the Assistant channel screen.
+- A Chatwoot user access token discovers accessible accounts through `GET /api/v1/profile` and is used to list inboxes, read conversations, and create private notes.
+- If the token can access one account, VeriBot selects it automatically. If it can access several, the admin chooses one before inboxes load. Only installations that do not expose account discovery show a manual numeric account ID field.
+- VeriBot loads inboxes for the chosen account and reads the Agent Bot assigned to each inbox. It displays the bot name and stores its ID without asking the admin to type the ID. Selected inboxes must all use the same bot because one workspace stores one Agent Bot access token.
+- A separate Agent Bot access token sends public replies as the Agent Bot. The Chatwoot user token remains server-side for account reads and private notes. Public replies use the Agent Bot token when the connection is in `agent_bot` callback mode.
+- The Agent Bot's generated webhook secret verifies incoming callbacks. The admin copies VeriBot's tenant-specific callback URL to the Agent Bot outgoing URL and assigns that bot to selected inboxes. Use one inbound sender for `message_created`; do not also configure an account webhook for that same event.
+- Small, keyboard-operable `?` help controls next to the credentials explain where each token or secret is found and what it does. Secret values remain masked in the form and encrypted at rest; setup responses expose only whether credentials exist.
+- Discovery is read-only. It does not assign bots, edit inboxes, create webhooks, or activate the assistant.
+- The server stores the selected account and bot IDs after verifying them through Chatwoot. Account and inbox IDs are checked again at save time, and stale selections are rejected. Changing accounts clears previous inbox selections.
+- Setup errors stay visible while the page is scrolled and can be dismissed.
+
+## Existing connection migration
+
+- Existing account-webhook connections continue on their legacy configuration until an admin saves the new Agent Bot setup. The worker keeps the existing sender behavior for records without `callbackMode: "agent_bot"`.
+- The portal identifies this migration and requires the admin to supply the Agent Bot token and bot webhook secret when upgrading. For a safe change: pause the assistant, save the new credentials and inbox selection, set the Agent Bot outgoing URL to VeriBot's callback, remove the old account webhook, then reactivate.
+- Existing encrypted `apiToken` values are treated as Chatwoot user tokens for account reads and notes. New saves retain the same value under `userApiToken` while preserving `apiToken` for worker compatibility.
 
 ## Failures and safety
 
-- Distinguish unreachable host, invalid token, insufficient permission, no available accounts, no inboxes, unsupported discovery, and upstream failures with actionable messages; do not treat every failure as an invalid token.
-- Do not leak tokens to a different host after redirects. Validate configured URLs and account access and preserve existing webhook verification, tenant isolation, and human-takeover checks.
-- Do not activate an unverified connection or modify Chatwoot inboxes, bot assignments, or webhooks during discovery. On changes to account or inboxes, reject stale IDs and invalidate queued work as required by the existing channel revision.
+- Distinguish unreachable hosts, invalid user tokens, insufficient account access, no available accounts, malformed responses, unsupported profile-based discovery, and upstream failures with corrective messages. Never include upstream response bodies or credentials in errors.
+- Reject redirects so Chatwoot credentials cannot be forwarded to a different host. Require HTTPS in production and reject URLs containing embedded credentials, query strings, or fragments.
+- A 401 while discovering accounts or inboxes tells the user that the Agent Bot token cannot be used for those reads. A 403 explains that the Chatwoot user needs account access.
+- Keep tenant scope, account scope, signed raw-body webhook verification, delivery deduplication, connection revision, selected inbox, and human-takeover checks intact.
+- In Agent Bot callback mode, fail closed if the Agent Bot token is missing; do not silently use the user token for a public reply.
+- Do not treat a successful discovery as proof that the entered Agent Bot token belongs to the discovered bot. The portal explains that the same assigned bot's token is required; a real test reply is still required before production use.
 
-## Implementation handoff
+## Implementation
 
-- Portal and validation: `apps/api/src/features/portal/portal.service.ts` and the integrations controller; add typed provider functions rather than placing credentials in the browser beyond the initial form submission.
-- Bot identity and reply behavior: `apps/api/src/features/conversations/conversations.worker.ts`; verify actual Chatwoot API behavior and preserve the current conversation and tenant scope checks.
-- UI: `apps/web/src/features/channels/AssistantChannelPage.tsx` and its stylesheet. The initial help controls for user token and signing secret are implemented on this branch; improve them as account/bot discovery evolves.
-- Confirm API endpoint and response shapes against the pilot Chatwoot instance and official documentation before choosing the final discovery approach; support multiple accounts and self-hosted installations.
+- Added typed Chatwoot client methods for profile account discovery, account-scoped inbox discovery, and assigned Agent Bot lookup.
+- Updated tenant setup API to auto-select a single account, support explicit multi-account selection, and only offer manual account ID entry when profile discovery is unsupported.
+- Updated connection saves to derive account and bot IDs, require one bot across selected inboxes, encrypt user/bot credentials and the bot webhook secret, and preserve the existing encrypted user token for legacy worker reads.
+- Updated the Chatwoot worker to send new-mode public replies using the assigned Agent Bot token, while keeping the pre-existing sender path for legacy connections until they are migrated. Legacy account-webhook secrets are never reused as Agent Bot secrets.
+- Updated the portal to use separate credential fields, accessible help disclosures, account/inbox/bot status, actionable errors, callback instructions, and an explicit legacy migration note.
+- Fixed the Chatwoot adapter to read the `agent_bot` response wrapper returned by the pilot instance, and made the channel activation control use the saved connection instead of requiring the inbox list to be reloaded after a save.
+- Excluded host build caches, dependencies, local secrets, and unrelated deployments from the Docker build context. Keep TypeScript incremental metadata in the output directory and fail the image build if the API or worker entry file is missing.
+- Updated the README and channel redesign spec so deployment instructions use the Agent Bot callback instead of an account webhook.
 
 ## Acceptance criteria
 
-- [ ] A user token discovers available accounts, automatically selects a sole account, and offers an explicit selector for multiple accounts, with manual fallback when unavailable.
-- [ ] Inboxes and any detected bot belong to the selected account; changing accounts clears stale selections.
-- [ ] Bot identification and outgoing message identity are verified against Chatwoot and the UI only requires a bot ID if discovery is unavailable or needed.
-- [ ] Existing tenant configurations remain usable; verified account scope is retained in all webhook, retrieval, and reply checks.
-- [ ] Help identifies user token versus bot token, signing-secret source, and setup steps; it is accessible with keyboard, touch, and screen readers.
-- [ ] Failures identify the relevant corrective action without revealing secrets, and discovery makes no changes in Chatwoot.
+- [x] A user token discovers accounts, automatically selects one, and offers a selector for multiple accounts.
+- [x] A manual account ID is shown only when profile account discovery is unsupported.
+- [x] Inbox choices and assigned bots are loaded for the selected account; the portal displays bots and clears stale selections after an account change.
+- [x] The user token and Agent Bot token have separate fields and accessible help describing where to get each one.
+- [x] The webhook secret help identifies the Agent Bot secret, and setup explains to use only one callback sender for `message_created`.
+- [x] Saving does not expose tokens, secrets, or upstream error bodies.
+- [x] New-mode public replies authenticate with the Agent Bot token; legacy connections keep their prior worker path until upgraded.
+- [x] Discovery does not modify the Chatwoot account.
+- [x] The pilot Chatwoot instance returns the expected profile, inbox, and assigned Agent Bot shapes to an authorized user API request.
+- [ ] The VeriBot portal discovers the pilot account, inbox, and Agent Bot using credentials entered in the updated form.
+- [ ] A signed Agent Bot callback produces one grounded reply as the assigned bot; a duplicate callback produces no second reply.
+- [ ] Verify a full legacy-to-Agent-Bot migration and human takeover against the pilot Chatwoot account.
 
 ## Verification
 
-- Test no, one, and multiple accessible accounts; invalid user and bot tokens; insufficient permissions; timeouts; invalid responses; and fallback behavior using fixtures and a pilot instance.
-- Test two tenants using different Chatwoot accounts, stale IDs after account changes, webhook account mismatches, existing saved connections, human takeover, and bot sender identity for an actual reply.
-- Run lint, builds, API tests, and focused integration tests. Review the setup at desktop and mobile widths, including keyboard focus and help controls.
+Completed locally:
+
+- `npm test`: passed, 9 suites and 41 tests. Loopback access was enabled for the existing HTTP integration suite.
+- `npm run lint`: passed.
+- `npm run build`: API and web builds passed. Vite reported the existing large Swagger UI chunk warning.
+- `dprint check` for all changed code and documentation: passed. The repository-wide `npm run format:check` still reports 15 unchanged files that do not match dprint formatting.
+- `git diff --check`: passed.
+- Docker images were rebuilt, the API and worker started, the API health endpoint returned 200, and the web proxy reached the authenticated API endpoint.
+- The public portal rendered the updated setup form. The user-token help control opened, and submitting discovery without a user token showed a visible, dismissible error. Desktop and mobile accessibility review remains incomplete.
+- On the pilot Chatwoot instance, read-only user API requests for the profile, test inboxes, and inbox bot each returned 200. The `Veribot` Agent Bot was assigned to the Telegram test inbox, its callback matches this workspace, and no account webhook targets the same callback. The assignment was confirmed after reloading Chatwoot.
+
+Automated coverage exercises account discovery, unsupported-discovery fallback, single and multiple account selection, inbox and bot lookup including the pilot response wrapper, unassigned inboxes, redirect rejection, HTTP error mapping, invalid user-token guidance, Agent Bot versus legacy reply credentials, and the requirement for a new Agent Bot webhook secret when migrating.
+
+Live verification requires the pilot Chatwoot credentials and test inbox. Do not mark the remaining live criteria complete from a successful local build alone.
 
 ## Status
 
-Spec and credential help controls created on `feat/chatwoot-setup-discovery`. Account discovery and bot identification are not implemented or verified yet.
+Implementation is on `feat/chatwoot-setup-discovery` and the development containers have been rebuilt. Saving credentials through the updated portal, live callback delivery, test reply identity, duplicate delivery, and legacy migration checks remain pending.

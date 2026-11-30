@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import { createHash } from 'node:crypto';
 import type { Job } from 'pg-boss';
 import { getChatwootConversationScope, getChatwootMessage, isAllowedInbox, isPublicIncomingMessage, loadRecentConversationHistory } from './conversation-context';
+import { getChatwootReplyIdentity } from './chatwoot-reply-identity';
 import { client, decrypt, integration } from '../../worker/context';
 import { generateGroundedReply } from './reply-generation';
 import { releaseTokenBudget, reserveTokenBudget, settleTokenBudget } from '../assistant/token-budget';
@@ -155,10 +156,11 @@ export async function processMessage(job: ConversationJob) {
 
   const chatSecrets = JSON.parse(decrypt(chat.encrypted_secret));
   const apiToken = chatSecrets.apiToken || '';
+  const replyIdentity = getChatwootReplyIdentity(chatConfig, chatSecrets);
   const base = String(chat.config?.baseUrl || '').replace(/\/$/, '');
   const configuredAccountId = String(chat.config?.accountId || '');
 
-  if (!apiToken || !base || configuredAccountId !== scope.accountId) {
+  if (!apiToken || !replyIdentity.token || !base || configuredAccountId !== scope.accountId) {
     await releaseReservation(tenantId, reservationId);
     return;
   }
@@ -250,13 +252,12 @@ export async function processMessage(job: ConversationJob) {
     `${base}/api/v1/accounts/${scope.accountId}/conversations/${scope.conversationId}/messages`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', api_access_token: apiToken },
+      headers: { 'Content-Type': 'application/json', api_access_token: replyIdentity.token },
       body: JSON.stringify({
         content: generated.reply,
         message_type: 'outgoing',
         private: false,
-        sender_type: 'AgentBot',
-        sender_id: chatSecrets.agentBotId,
+        ...replyIdentity.senderFields,
         echo_id: createHash('sha256')
           .update(`${tenantId}:${scope.conversationId}:${scope.messageId}`)
           .digest('hex'),

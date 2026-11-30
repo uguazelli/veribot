@@ -1,5 +1,7 @@
 # Chatwoot and Cloudflare webhook connectivity
 
+The callback network described here remains in use. The later [Chatwoot setup discovery story](chatwoot-setup-discovery.md) replaces this story's account-webhook setup with an Agent Bot callback for new connections.
+
 ## Problem
 
 Chatwoot and VeriBot run in separate Docker Compose projects. The Chatwoot callback is currently copied from the browser origin, which can produce a localhost URL that Sidekiq cannot reach. Publish the VeriBot portal and callback through the existing Cloudflare Tunnel while keeping each application on its own Compose network.
