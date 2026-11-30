@@ -1,3 +1,4 @@
+name: veribot
 services:
   db:
     image: pgvector/pgvector:pg17
@@ -27,7 +28,8 @@ services:
       DB_NAME: veribot
       DB_USER: veribot
       DB_PASSWORD: ${POSTGRES_PASSWORD:-veribot}
-    ports: ["${PORT:-3000}:3000"]
+      CHATWOOT_WEBHOOK_PUBLIC_ORIGIN: ${CHATWOOT_WEBHOOK_PUBLIC_ORIGIN:?Set CHATWOOT_WEBHOOK_PUBLIC_ORIGIN to the public HTTPS callback origin}
+    ports: ["127.0.0.1:${PORT:-3000}:3000"]
     depends_on:
       db: { condition: service_healthy }
     volumes: ["veribot-uploads:/app/uploads"]
@@ -52,8 +54,16 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
     restart: unless-stopped
-    ports: ["${WEB_PORT:-8080}:80"]
+    ports: ["127.0.0.1:${WEB_PORT:-8080}:80"]
     depends_on: [api]
+    networks:
+      default: {}
+      veribot.network:
+        aliases:
+          - veribot
 volumes:
   veribot-db:
   veribot-uploads:
+networks:
+  veribot.network:
+    external: true

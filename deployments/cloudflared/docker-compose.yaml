@@ -1,0 +1,17 @@
+name: deployments
+
+services:
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflare_tunnel
+    restart: unless-stopped
+    command: tunnel run
+    environment:
+      - TUNNEL_TRANSPORT_PROTOCOL=http2
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
+    networks:
+      - veribot.network
+
+networks:
+  veribot.network:
+    external: true

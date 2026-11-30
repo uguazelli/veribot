@@ -81,6 +81,64 @@
   font-size: 10px;
 }
 
+.tenant-filters,
+.tenant-user-invite,
+.issued-link,
+.tenant-user-row {
+  display: flex;
+  align-items: end;
+  gap: 12px;
+}
+
+.tenant-filters {
+  margin: 12px 0 18px;
+}
+
+.tenant-filters .field {
+  width: min(100%, 260px);
+}
+
+.tenant-user-invite,
+.issued-link {
+  flex-wrap: wrap;
+  padding: 12px 0;
+}
+
+.tenant-user-invite .field,
+.issued-link .field {
+  flex: 1 1 260px;
+}
+
+.tenant-user-row {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  padding: 12px 0;
+  border-top: 1px solid #eeebe5;
+}
+
+.tenant-user-row > div {
+  display: grid;
+  flex: 1 1 180px;
+  gap: 4px;
+}
+
+.tenant-user-row .field {
+  flex: 1 1 200px;
+}
+
+.danger-button,
+.error-text {
+  color: #a1422e;
+}
+
+.tenant-filters :focus-visible,
+.tenant-user-invite :focus-visible,
+.issued-link :focus-visible,
+.tenant-user-row :focus-visible {
+  outline: 3px solid #d88743;
+  outline-offset: 2px;
+}
+
 .admin-usage-panel > .panel-heading {
   align-items: center;
 }
@@ -159,4 +217,121 @@
   .admin-usage-name {
     grid-column: auto;
   }
+
+  .tenant-filters,
+  .tenant-user-invite {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
+/* Keep workspace controls and their user list on separate rows. */
+.tenants-panel .tenant-row > .tenant-users {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+}
+
+.tenant-users > .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+}
+
+.tenant-users-content {
+  margin: 8px 0 12px;
+  padding: 20px;
+  border: 1px solid #dedbd3;
+  border-radius: 8px;
+  background: #f8f7f1;
+}
+
+.tenant-users-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.tenant-users-heading h4 { margin: 0; font-size: 15px; }
+.tenant-users-heading p { margin: 5px 0 0; color: var(--muted); }
+.tenant-users-heading > span { color: var(--muted); white-space: nowrap; }
+.tenant-user-invite { max-width: 580px; margin: 8px 0 12px; }
+.tenant-user-invite button, .issued-link button { display: inline-flex; align-items: center; gap: 7px; }
+.tenant-user-invite .field { flex: 1 1 240px; }
+.tenant-row .tenant-users input { height: auto; min-height: 40px; }
+.tenant-user-row { align-items: center; justify-content: space-between; }
+.tenant-user-identity { display: flex !important; align-items: center; gap: 12px !important; min-width: 0; }
+.tenant-user-identity > div { display: grid; min-width: 0; gap: 4px; }
+.tenant-user-identity b { overflow-wrap: anywhere; }
+.tenant-user-avatar { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 50%; background: #e0ebe3; color: #315d51; font-weight: 700; }
+.tenant-user-status { color: var(--muted); font-size: 12px; }
+.tenant-user-actions { flex: 0 1 360px; min-width: 0; }
+.tenant-user-actions summary { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 12px; border: 1px solid #c8d3ca; border-radius: 6px; color: #285b4e; font-weight: 600; cursor: pointer; list-style: none; }
+.tenant-user-actions summary::-webkit-details-marker { display: none; }
+.tenant-user-action-content { display: grid; gap: 6px; padding: 12px; margin-top: 6px; border: 1px solid #e0ddd5; border-radius: 6px; background: #fffcf7; }
+.tenant-user-action-content .text-button { justify-self: start; text-align: left; }
+.tenant-user-action-content .field { width: 100%; }
+.tenant-user-actions summary:focus-visible { outline: 3px solid #d88743; outline-offset: 2px; }
+.issued-link { padding: 12px; border: 1px solid #c6d9cc; border-radius: 6px; background: #edf5ef; }
+
+@media (max-width: 700px) {
+  .tenant-users-content { padding: 15px; }
+  .tenant-user-row { align-items: stretch; }
+  .tenant-user-actions { flex-basis: 100%; }
+  .tenant-filters .field { width: 100%; }
+}
+
+.tenants-panel .tenant-row {
+  grid-template-columns: minmax(180px, 1.4fr) auto repeat(3, minmax(120px, 1fr));
+  align-items: end;
+  gap: 14px;
+  padding: 22px 0;
+}
+
+.tenant-action-bar {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: 1fr auto;
+  align-items: start;
+  gap: 12px;
+  padding-top: 16px;
+  margin-top: 4px;
+  border-top: 1px solid #eeebe5;
+}
+
+.tenant-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.tenant-action, .tenant-users > .text-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 8px 13px;
+  border: 1px solid #cdd6cf;
+  border-radius: 6px;
+  background: #fffcf7;
+  color: #315e52;
+  font-weight: 600;
+}
+.tenant-action:hover:not(:disabled), .tenant-users > .text-button:hover { background: #edf3ed; }
+.tenant-action:disabled { opacity: .48; cursor: not-allowed; }
+.tenant-action-save { border-color: #386b60; background: #386b60; color: #fff; }
+.tenant-action-save:hover:not(:disabled) { background: #2c584e; }
+.tenant-action.danger-button { color: #9a422b; border-color: #e2cfc5; }
+.tenant-users-content { width: min(100%, 1000px); }
+.tenant-action-bar > .tenant-users { min-width: 0; }
+.tenant-action-bar .error-text { grid-column: 1 / -1; }
+
+@media (max-width: 1050px) {
+  .tenants-panel .tenant-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tenants-panel .tenant-row > label { display: grid; }
+}
+@media (max-width: 700px) {
+  .tenants-panel .tenant-row { grid-template-columns: 1fr; }
+  .tenants-panel .tenant-row > label { grid-column: auto; grid-template-columns: 1fr; }
+  .tenant-action-bar { grid-template-columns: 1fr; }
+  .tenant-actions { justify-content: flex-start; }
+  .tenant-action-bar .text-button { justify-self: start; }
 }

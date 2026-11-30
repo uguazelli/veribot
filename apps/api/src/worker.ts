@@ -3,16 +3,23 @@ import { PgBoss } from 'pg-boss';
 import { createDatabaseConnectionString, createDatabasePool } from './database/pool';
 import { ConversationJobData, processMessage, summarizeConversation } from './features/conversations/conversations.worker';
 import { indexSource } from './features/knowledge/knowledge.worker';
+import { DbService } from './database/db.service';
+import { TenantUsersService } from './features/tenants/tenant-users.service';
+import { AccountLinksService } from './features/auth/account-links.service';
 
 const boss = new PgBoss({ connectionString: createDatabaseConnectionString() });
 const retentionPool = createDatabasePool();
 
 async function main() {
+  const lifecycleDb = new DbService();
+
+  await lifecycleDb.onModuleInit();
   await boss.start();
   await boss.createQueue('index-source');
   await boss.createQueue('chatwoot-message');
   await boss.createQueue('idle-summary');
   await boss.createQueue('direct-api-retention');
+  await boss.createQueue('tenant-purge');
   await boss.schedule('direct-api-retention', '15 3 * * *');
   await boss.work('index-source', { batchSize: 1 }, async jobs => {
     const [job] = jobs;
@@ -56,6 +63,17 @@ async function main() {
       }
     }
   });
+  const tenantUsers = new TenantUsersService(lifecycleDb, {} as AccountLinksService);
+
+  await boss.work<{ tenantId: string; actorId: string; }>(
+    'tenant-purge',
+    { batchSize: 1 },
+    async jobs => {
+      const [job] = jobs;
+
+      if (job) await tenantUsers.purgeTenantNow(job.data.tenantId, job.data.actorId);
+    },
+  );
   console.log('VeriBot worker is running');
 }
 

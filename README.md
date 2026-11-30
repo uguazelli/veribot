@@ -4,7 +4,7 @@ Multi-tenant Chatwoot assistant pilot built with NestJS, React, and PostgreSQL w
 
 ## Local setup
 
-1. Copy `.env.example` to `.env`. Set `JWT_SECRET`, a 64-character hexadecimal `ENCRYPTION_KEY`, and a non-default bootstrap admin password.
+1. Copy `.env.example` to `.env`. Set `JWT_SECRET`, a 64-character hexadecimal `ENCRYPTION_KEY`, a non-default bootstrap admin password, `PORTAL_PUBLIC_ORIGIN` to the public VeriBot portal origin, and `CHATWOOT_WEBHOOK_PUBLIC_ORIGIN` to the public HTTPS webhook origin. Ensure the external Docker network `veribot.network` exists, creating it with `docker network create veribot.network` if needed.
 2. Start PostgreSQL with `docker compose up -d db`. The database is available to local development at `127.0.0.1:5432` by default; set `POSTGRES_PORT` and update `DATABASE_URL` if that port is already in use.
 3. Install locked workspace dependencies with `npm ci`.
 4. Run the portal and API with `npm run dev`.
@@ -19,15 +19,15 @@ The API applies numbered SQL migrations from `infra/migrations` on startup and r
 
 ## Deployment
 
-On a managed VPS, create `.env` with production secrets, then run `docker compose up -d --build`. Place a TLS reverse proxy in front of the `web` and `api` services. Use a strong `POSTGRES_PASSWORD`, keep PostgreSQL private, and back up the database and `veribot-uploads` volume. The Chatwoot webhook URL is `/webhooks/chatwoot/{tenant-id}`. Configure the tenant-specific Chatwoot webhook signing secret in VeriBot.
+On a managed VPS, create `.env` with production secrets and the public webhook origin, ensure the external `veribot.network` network exists, then run `docker compose up -d --build`. Use a strong `POSTGRES_PASSWORD`, keep PostgreSQL private, and back up the database and `veribot-uploads` volume. Configure the tenant-specific Chatwoot webhook signing secret in VeriBot.
 
 ### Development access through the existing Cloudflare Tunnel
 
-Set `CHATWOOT_WEBHOOK_PUBLIC_ORIGIN=https://dev-veribot-webhooks.veridatapro.com` in `.env`, then start VeriBot with `docker compose -f compose.yaml -f compose.cloudflare.yaml up -d --build`. The overlay keeps the local portal at `http://localhost:8080` and API at `http://localhost:3000`, bound to loopback. Only the web container joins the external `chatwoot-tunnel` network, where it is reachable as `veribot`.
+Set `CHATWOOT_WEBHOOK_PUBLIC_ORIGIN=https://dev-veribot-webhooks.veridatapro.com` in `.env`, then start VeriBot with `docker compose up -d --build`. The local portal at `http://localhost:8080` and API at `http://localhost:3000` are bound to loopback. Only the web container joins the external `veribot.network` network, where it is reachable as `veribot`.
 
-Create a Cloudflare Access application for `dev-veribot.veridatapro.com` that allows only the project owner's email, and enable Protect with Access on its published route to `http://veribot:80`. Publish `dev-veribot-webhooks.veridatapro.com` to `http://veribot:8081` without an Access browser challenge. Configure one signed Chatwoot account webhook for `message_created` with the callback URL shown in VeriBot. Attach the Agent Bot to the chosen inbox for outgoing reply identity, and do not configure a second callback sender for the same event.
+Publish `dev-veribot.veridatapro.com` to `http://veribot:80` and `dev-veribot-webhooks.veridatapro.com` to `http://veribot:8081`. The webhook route must accept requests without an Access browser challenge. Configure one signed Chatwoot account webhook for `message_created` with the callback URL shown in VeriBot. Attach the Agent Bot to the chosen inbox for outgoing reply identity, and do not configure a second callback sender for the same event.
 
-The existing `cloudflare` container must be attached to `chatwoot-tunnel`. If it is recreated and is no longer attached, run `docker network connect chatwoot-tunnel cloudflare` after the container starts. Cloudflare's tunnel routes use the `veribot` web alias and continue to route Chatwoot to `http://chatwoot:3000`.
+The existing `cloudflare` container must be attached to `veribot.network`. If it is recreated and is no longer attached, run `docker network connect veribot.network cloudflare` after the container starts. Cloudflare's tunnel routes use the `veribot` web alias and continue to route Chatwoot to `http://chatwoot:3000`.
 
 ## Current pilot behavior
 
@@ -42,6 +42,6 @@ Client API keys expire after 90 days. The defaults are 120 requests per minute p
 
 ## Pilot limitations
 
-Email verification and password reset delivery are not implemented yet. HubSpot currently uses a private app access token rather than OAuth. Automatic contact and deal creation from qualified conversations, CRM action controls, voice note transcription, monthly audio quota enforcement, and contact-memory deletion are not complete. The Direct API accepts text turns only; the caller is responsible for delivering returned replies to its own channel. Verify supported Chatwoot webhook payloads, account token permissions, and Agent Bot assignment behavior against the pilot instances before enabling live replies.
+Invitation, password reset, and email-change links are single-use and expire. VeriBot does not email them: platform admins copy and share the links securely. Purging a workspace removes VeriBot records and uploaded knowledge; it does not delete records from external CRM systems or database backups. HubSpot currently uses a private app access token rather than OAuth. Automatic contact and deal creation from qualified conversations, CRM action controls, voice note transcription, monthly audio quota enforcement, and contact-memory deletion are not complete. The Direct API accepts text turns only; the caller is responsible for delivering returned replies to its own channel. Verify supported Chatwoot webhook payloads, account token permissions, and Agent Bot assignment behavior against the pilot instances before enabling live replies.
 
 For channel setup and reply API behavior, see [the assistant channels spec](docs/specs/assistant-channels-and-portal-redesign.md). The reply endpoint is `POST /api/client/v1/assistant/replies` and requires the `assistant:reply` API key permission.

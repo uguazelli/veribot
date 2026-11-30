@@ -18,7 +18,9 @@ export class PortalService {
       await client.query('BEGIN');
       await client.query("SELECT set_config('app.auth_lookup','on',true)");
       const found = await client.query(
-        'SELECT id,tenant_id,role,password_hash,email_verified_at FROM users WHERE email=$1',
+        `SELECT u.id,u.tenant_id,u.role,u.password_hash,u.email_verified_at,u.suspended_at,u.session_version,
+          t.active AS tenant_active,t.archived_at
+         FROM users u LEFT JOIN tenants t ON t.id=u.tenant_id WHERE u.email=$1`,
         [email.toLowerCase()],
       );
 
@@ -27,7 +29,10 @@ export class PortalService {
         ? await (await import('bcryptjs')).compare(password, found.rows[0].password_hash)
         : false;
 
-      if (!found.rowCount || !found.rows[0].email_verified_at || !passwordMatches) {
+      if (
+        !found.rowCount || !found.rows[0].email_verified_at || found.rows[0].suspended_at
+        || !passwordMatches || (found.rows[0].tenant_id && found.rows[0].archived_at)
+      ) {
         throw new UnauthorizedException('Invalid email or password');
       }
       const { password_hash: _passwordHash, ...user } = found.rows[0];
@@ -440,11 +445,9 @@ export class PortalService {
     };
   }
 
-  async createTenant(name: string, email: string, password: string) {
-    if (!name?.trim() || !email?.includes('@') || password?.length < 12) {
-      throw new BadRequestException(
-        'Provide a tenant name, valid email, and password with at least 12 characters',
-      );
+  async createTenant(name: string, email: string, password?: string) {
+    if (!name?.trim() || !email?.includes('@') || (password && password.length < 6)) {
+      throw new BadRequestException('Provide a tenant name and valid admin email');
     }
     const client = await this.db.pool.connect();
 
@@ -457,9 +460,16 @@ export class PortalService {
         ])).rows[0];
 
       await client.query("SELECT set_config('app.tenant_id',$1,true)", [tenant.id]);
+      const actualPassword = password
+        || (await import('node:crypto')).randomBytes(32).toString('base64url');
       const user = await client.query(
-        "INSERT INTO users(tenant_id,email,password_hash,role,email_verified_at) VALUES($1,$2,$3,'tenant_admin',now()) RETURNING id,email,role",
-        [tenant.id, email.toLowerCase(), await (await import('bcryptjs')).hash(password, 12)],
+        "INSERT INTO users(tenant_id,email,password_hash,role,email_verified_at) VALUES($1,$2,$3,'tenant_admin',$4) RETURNING id,email,role",
+        [
+          tenant.id,
+          email.trim().toLowerCase(),
+          await (await import('bcryptjs')).hash(actualPassword, 12),
+          password ? new Date() : null,
+        ],
       );
 
       await client.query('COMMIT');
@@ -473,8 +483,25 @@ export class PortalService {
   }
 
   async setTenant(id: string, body: Record<string, any>) {
-    await this.db.pool.query(
-      `UPDATE tenants SET active=coalesce($1,active), monthly_token_limit=coalesce($2,monthly_token_limit),request_token_limit=coalesce($3,request_token_limit),monthly_audio_seconds=coalesce($4,monthly_audio_seconds),summary_idle_minutes=coalesce($5,summary_idle_minutes) WHERE id=$6`,
+    if (body.name !== undefined && (typeof body.name !== 'string' || !body.name.trim())) {
+      throw new BadRequestException('Provide a workspace name');
+    }
+    if (body.active !== undefined && typeof body.active !== 'boolean') {
+      throw new BadRequestException('Invalid active status');
+    }
+    for (
+      const [key, minimum] of [['monthlyTokenLimit', 0], ['requestTokenLimit', 1], [
+        'monthlyAudioSeconds',
+        0,
+      ], ['summaryIdleMinutes', 1]] as const
+    ) {
+      if (
+        body[key] !== undefined
+        && (!Number.isSafeInteger(Number(body[key])) || Number(body[key]) < minimum)
+      ) throw new BadRequestException(`Invalid ${key}`);
+    }
+    const updated = await this.db.pool.query(
+      `UPDATE tenants SET active=coalesce($1,active), monthly_token_limit=coalesce($2,monthly_token_limit),request_token_limit=coalesce($3,request_token_limit),monthly_audio_seconds=coalesce($4,monthly_audio_seconds),summary_idle_minutes=coalesce($5,summary_idle_minutes),name=coalesce($7,name) WHERE id=$6 AND archived_at IS NULL RETURNING id`,
       [
         body.active,
         body.monthlyTokenLimit,
@@ -482,8 +509,11 @@ export class PortalService {
         body.monthlyAudioSeconds,
         body.summaryIdleMinutes,
         id,
+        body.name?.trim(),
       ],
     );
+
+    if (!updated.rowCount) throw new NotFoundException('Workspace not found or archived');
     return (await this.db.pool.query(
       'SELECT id,name,active,monthly_token_limit,request_token_limit,monthly_audio_seconds,summary_idle_minutes FROM tenants WHERE id=$1',
       [id],

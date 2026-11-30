@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Activity, ArrowUpRight, AudioLines, Gauge, Plus, Users, Wallet } from 'lucide-react';
 import { api } from '../../shared/api/client';
-import { Field, SecretField } from '../../shared/ui/FormFields';
+import { Field } from '../../shared/ui/FormFields';
 import './AdminPage.css';
+import { TenantUsers } from './TenantUsers';
 
 type Tenant = {
   id: string;
@@ -14,9 +15,13 @@ type Tenant = {
   monthly_audio_seconds: number | string;
   monthly_tokens_used?: number | string;
   monthly_audio_seconds_used?: number | string;
+  archived_at?: string | null;
+  purge_status?: string;
+  purge_error?: string | null;
 };
 
 type TenantEdit = {
+  name?: string;
   monthlyTokenLimit?: number;
   requestTokenLimit?: number;
   monthlyAudioSeconds?: number;
@@ -128,7 +133,9 @@ export function AdminTenantsPage({
 }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [invitation, setInvitation] = useState('');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused' | 'archived'>('all');
   const [edits, setEdits] = useState<Record<string, TenantEdit>>({});
   const [creating, setCreating] = useState(false);
   const [savingId, setSavingId] = useState('');
@@ -137,13 +144,14 @@ export function AdminTenantsPage({
     setCreating(true);
 
     try {
-      await api('/api/admin/tenants', {
+      const result = await api('/api/admin/tenants', {
         method: 'POST',
-        body: JSON.stringify({ name, email, password }),
+        body: JSON.stringify({ name, email }),
       });
+
+      setInvitation(result.invitation.url);
       setName('');
       setEmail('');
-      setPassword('');
       await refresh();
       notice('Workspace created');
     } catch (error) {
@@ -153,13 +161,16 @@ export function AdminTenantsPage({
     }
   };
 
-  const saveTenant = async (tenant: Tenant) => {
+  const saveTenant = async (tenant: Tenant, toggleActive = false) => {
     setSavingId(tenant.id);
 
     try {
       await api(`/api/admin/tenants/${tenant.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ ...edits[tenant.id], active: !tenant.active }),
+        body: JSON.stringify({
+          ...edits[tenant.id],
+          ...(toggleActive ? { active: !tenant.active } : {}),
+        }),
       });
       setEdits(current => {
         const next = { ...current };
@@ -183,6 +194,64 @@ export function AdminTenantsPage({
     }));
   };
 
+  const lifecycle = async (tenant: Tenant, action: 'archive' | 'restore' | 'purge') => {
+    if (
+      action === 'archive'
+      && !window.confirm(
+        `Archive ${tenant.name}? Sign-in and automation will stop. Data remains until you purge it.`,
+      )
+    ) return;
+    if (action === 'restore' && !window.confirm(`Restore ${tenant.name} as paused?`)) return;
+    let confirmName = '';
+
+    if (action === 'purge') {
+      confirmName = window.prompt(
+        `Permanently delete ${tenant.name} and VeriBot data/uploads? External CRM records and database backups are not affected. Type the workspace name to confirm.`,
+      ) || '';
+      if (confirmName !== tenant.name) return;
+    }
+    setSavingId(tenant.id);
+    try {
+      const result = await api(`/api/admin/tenants/${tenant.id}/${action}`, {
+        method: 'POST',
+        ...(action === 'purge' ? { body: JSON.stringify({ confirmName }) } : {}),
+      });
+
+      await refresh();
+      if (action === 'purge' && result.pending) {
+        notice('Workspace purge queued. Status will update when cleanup finishes.');
+        void (async () => {
+          for (let attempt = 0; attempt < 12; attempt += 1) {
+            await new Promise(resolve => window.setTimeout(resolve, 2000));
+            const latest = await api('/api/admin/tenants');
+
+            await refresh();
+            const current = latest.find((item: Tenant) => item.id === tenant.id);
+
+            if (!current || current.purge_status !== 'pending') break;
+          }
+        })();
+      } else {
+        notice(
+          action === 'purge' && result.alreadyPurged
+            ? 'Workspace was already purged'
+            : `Workspace ${action}d`,
+        );
+      }
+    } catch (error) {
+      notice(error instanceof Error ? error.message : `Could not ${action} workspace`);
+    } finally {
+      setSavingId('');
+    }
+  };
+
+  const visibleTenants = tenants.filter(tenant => {
+    const status = tenant.archived_at ? 'archived' : tenant.active ? 'active' : 'paused';
+
+    return (statusFilter === 'all' || status === statusFilter)
+      && tenant.name.toLowerCase().includes(search.trim().toLowerCase());
+  });
+
   return (
     <div className='admin-tenants'>
       <section className='panel create-tenant'>
@@ -192,20 +261,32 @@ export function AdminTenantsPage({
         <div className='field-grid'>
           <Field label='Company name' value={name} change={setName} />
           <Field label='Admin email' value={email} change={setEmail} />
-          <SecretField
-            label='Temporary password (12+ characters)'
-            value={password}
-            change={setPassword}
-          />
           <button
             className='primary'
             type='button'
-            disabled={creating || !name.trim() || !email.trim() || password.length < 12}
+            disabled={creating || !name.trim() || !email.trim()}
             onClick={() => void createTenant()}
           >
             <Plus size={15} /> {creating ? 'Creating workspace…' : 'Create workspace'}
           </button>
         </div>
+        {invitation && (
+          <div className='issued-link' role='status'>
+            <label className='field'>
+              First admin invitation · expires in 48 hours<input readOnly value={invitation} />
+            </label>
+            <button
+              className='text-button'
+              type='button'
+              onClick={() =>
+                void navigator.clipboard.writeText(invitation).then(() =>
+                  notice('Invitation link copied')
+                )}
+            >
+              Copy invitation link
+            </button>
+          </div>
+        )}
       </section>
 
       <section className='panel tenants-panel'>
@@ -218,7 +299,28 @@ export function AdminTenantsPage({
           </div>
           <Users size={17} aria-hidden='true' />
         </div>
-        {tenants.length === 0
+        <div className='tenant-filters'>
+          <label className='field'>
+            Search workspaces<input
+              type='search'
+              value={search}
+              onChange={event => setSearch(event.target.value)}
+              placeholder='Workspace name'
+            />
+          </label>
+          <label className='field'>
+            Status<select
+              value={statusFilter}
+              onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}
+            >
+              <option value='all'>All</option>
+              <option value='active'>Active</option>
+              <option value='paused'>Paused</option>
+              <option value='archived'>Archived</option>
+            </select>
+          </label>
+        </div>
+        {visibleTenants.length === 0
           ? (
             <div className='admin-empty-state'>
               <Users size={20} />
@@ -226,11 +328,25 @@ export function AdminTenantsPage({
               <p>Provision a workspace above to get started.</p>
             </div>
           )
-          : tenants.map(tenant => (
+          : visibleTenants.map(tenant => (
             <div className='tenant-row' key={tenant.id}>
-              <b>{tenant.name}</b>
+              <label>
+                Workspace name
+                <input
+                  value={edits[tenant.id]?.name ?? tenant.name}
+                  onChange={event =>
+                    setEdits(current => ({
+                      ...current,
+                      [tenant.id]: { ...current[tenant.id], name: event.target.value },
+                    }))}
+                />
+              </label>
               <span className={`badge ${tenant.active ? 'badge-green' : 'badge-muted'}`}>
-                {tenant.active ? 'Active' : 'Paused'}
+                {tenant.archived_at
+                  ? `Archived${tenant.purge_status === 'failed' ? ' · purge failed' : ''}`
+                  : tenant.active
+                  ? 'Active'
+                  : 'Paused'}
               </span>
               <label>
                 Monthly tokens
@@ -262,15 +378,67 @@ export function AdminTenantsPage({
                     updateLimit(tenant.id, 'monthlyAudioSeconds', event.target.value)}
                 />
               </label>
+              <div className='tenant-action-bar'>
+                <TenantUsers tenantId={tenant.id} notice={notice} />
+                <div className='tenant-actions'>
               <button
-                className='text-button'
+                className='tenant-action tenant-action-save'
                 type='button'
-                disabled={savingId === tenant.id}
+                disabled={savingId === tenant.id || !edits[tenant.id]
+                  || !(edits[tenant.id]?.name ?? tenant.name).trim()}
                 onClick={() => void saveTenant(tenant)}
+              >
+                Save changes
+              </button>
+              <button
+                className='tenant-action'
+                type='button'
+                disabled={savingId === tenant.id || !!tenant.archived_at}
+                onClick={() => void saveTenant(tenant, true)}
               >
                 {savingId === tenant.id ? 'Saving…' : tenant.active ? 'Pause' : 'Activate'}
                 <ArrowUpRight size={13} />
               </button>
+              {tenant.purge_error && (
+                <p className='error-text' role='alert'>Purge failed: {tenant.purge_error}</p>
+              )}
+              {tenant.archived_at
+                ? (
+                  <>
+                    <button
+                      className='tenant-action'
+                      type='button'
+                      disabled={savingId === tenant.id || tenant.purge_status === 'pending'}
+                      onClick={() => void lifecycle(tenant, 'restore')}
+                    >
+                      Restore paused
+                    </button>
+                    <button
+                      className='tenant-action danger-button'
+                      type='button'
+                      disabled={savingId === tenant.id || tenant.purge_status === 'pending'}
+                      onClick={() => void lifecycle(tenant, 'purge')}
+                    >
+                      {tenant.purge_status === 'pending'
+                        ? 'Purge pending'
+                        : tenant.purge_status === 'failed'
+                        ? 'Retry purge'
+                        : 'Permanently purge'}
+                    </button>
+                  </>
+                )
+                : (
+                  <button
+                    className='tenant-action danger-button'
+                    type='button'
+                    disabled={savingId === tenant.id}
+                    onClick={() => void lifecycle(tenant, 'archive')}
+                  >
+                    Archive
+                  </button>
+                )}
+                </div>
+              </div>
             </div>
           ))}
       </section>

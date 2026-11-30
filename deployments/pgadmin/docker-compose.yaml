@@ -1,0 +1,19 @@
+name: infrastructure
+services:
+  pgadmin:
+    container_name: pgadmin
+    image: dpage/pgadmin4:latest
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
+    ports:
+      - "${PGADMIN_LISTEN_PORT}:80"
+    networks:
+      veribot.network:
+        aliases:
+          - pgadmin
+
+networks:
+  veribot.network:
+    external: true

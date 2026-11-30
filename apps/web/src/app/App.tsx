@@ -20,6 +20,115 @@ const DeveloperApiPage = lazy(() =>
 
 type User = { userId: string; tenantId: string | null; role: 'platform_admin' | 'tenant_admin'; };
 
+function AccountLinkPage(
+  { token, purpose }: { token: string; purpose: 'reset' | 'invite' | 'email_change'; },
+) {
+  const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [message, setMessage] = useState('');
+  const [done, setDone] = useState(false);
+
+  const title = purpose === 'invite'
+    ? 'Accept invitation'
+    : purpose === 'email_change'
+    ? 'Confirm email change'
+    : 'Reset password';
+  const endpoint = purpose === 'invite'
+    ? '/auth/accept-invitation'
+    : purpose === 'email_change'
+    ? '/auth/confirm-email'
+    : '/auth/reset-password';
+
+  return (
+    <main className='login'>
+      <section className='login-card'>
+        <h1>{title}</h1>
+        {done
+          ? (
+            <p>
+              {purpose === 'email_change' ? 'Email address updated.' : 'Password updated.'}{' '}
+              <a href='#/'>Sign in</a>
+            </p>
+          )
+          : purpose === 'email_change'
+          ? (
+            <form
+              onSubmit={async event => {
+                event.preventDefault();
+                try {
+                  await api(endpoint, { method: 'POST', body: JSON.stringify({ token }) });
+                  window.history.replaceState(
+                    null,
+                    '',
+                    `${window.location.pathname}#/confirm-email`,
+                  );
+                  setDone(true);
+                } catch (error) {
+                  setMessage(error instanceof Error ? error.message : 'Could not confirm email');
+                }
+              }}
+            >
+              {message && <p role='alert'>{message}</p>}
+              <button className='primary' type='submit'>Confirm email change</button>
+            </form>
+          )
+          : (
+            <form
+              onSubmit={async event => {
+                event.preventDefault();
+                if (password !== confirmation) {
+                  setMessage('Passwords do not match');
+                  return;
+                }
+                try {
+                  await api(endpoint, {
+                    method: 'POST',
+                    body: JSON.stringify({ token, password }),
+                  });
+                  window.history.replaceState(
+                    null,
+                    '',
+                    `${window.location.pathname}#/${
+                      purpose === 'invite' ? 'accept-invitation' : 'reset-password'
+                    }`,
+                  );
+                  setDone(true);
+                } catch (error) {
+                  setMessage(error instanceof Error ? error.message : 'Could not reset password');
+                }
+              }}
+            >
+              <label className='field'>
+                New password<input
+                  type='password'
+                  autoComplete='new-password'
+                  minLength={6}
+                  maxLength={72}
+                  required
+                  value={password}
+                  onChange={event => setPassword(event.target.value)}
+                />
+              </label>
+              <label className='field'>
+                Confirm password<input
+                  type='password'
+                  autoComplete='new-password'
+                  minLength={6}
+                  maxLength={72}
+                  required
+                  value={confirmation}
+                  onChange={event => setConfirmation(event.target.value)}
+                />
+              </label>
+              {message && <p role='alert'>{message}</p>}
+              <button className='primary' type='submit'>Reset password</button>
+            </form>
+          )}
+      </section>
+    </main>
+  );
+}
+
 const sectionPaths: Record<string, string> = {
   Overview: 'overview',
   Tenants: 'tenants',
@@ -111,6 +220,15 @@ export function App() {
   const [tenants, setTenants] = useState<any[]>([]);
   const [toast, setToast] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
+  const accountLinkMatch = window.location.hash.match(
+    /^#\/(reset-password|accept-invite|confirm-email)\/([A-Za-z0-9_-]{43})$/,
+  );
+  const accountLinkToken = accountLinkMatch?.[2];
+  const accountLinkPurpose = accountLinkMatch?.[1] === 'accept-invite'
+    ? 'invite'
+    : accountLinkMatch?.[1] === 'confirm-email'
+    ? 'email_change'
+    : 'reset';
   const setSection = (next: string) => {
     setSectionState(next);
     const path = sectionPaths[next] || sectionPaths.Overview;
@@ -150,6 +268,10 @@ export function App() {
     return () => window.removeEventListener('hashchange', updateFromHash);
   }, []);
 
+  if (
+    accountLinkToken || window.location.hash === '#/reset-password'
+    || window.location.hash === '#/accept-invitation' || window.location.hash === '#/confirm-email'
+  ) return <AccountLinkPage token={accountLinkToken || ''} purpose={accountLinkPurpose} />;
   if (!user) {
     return (
       <Login

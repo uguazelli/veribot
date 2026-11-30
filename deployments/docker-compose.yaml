@@ -1,0 +1,5 @@
+include:
+  - path: ./cloudflared/docker-compose.yaml
+  - path: ./chatwoot/docker-compose.yaml
+  - path: ./dozzle/docker-compose.yaml
+  - path: ./pgadmin/docker-compose.yaml
