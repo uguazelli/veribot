@@ -6,6 +6,7 @@ export interface GroundedReply {
   status: 'answered' | 'needs_human';
   reply: string | null;
   tokens: number;
+  reason?: 'knowledge_missing' | 'token_limit' | 'model_handoff' | 'invalid_model_response';
 }
 
 export async function generateGroundedReply(options: {
@@ -13,7 +14,7 @@ export async function generateGroundedReply(options: {
   apiKey: string;
   query: string;
   history: ConversationHistoryMessage[];
-  maxOutputTokens: number;
+  maxTotalTokens: number;
   timeoutMs?: number;
 }): Promise<GroundedReply> {
   const deadline = Date.now() + (options.timeoutMs || 25_000);
@@ -45,7 +46,12 @@ export async function generateGroundedReply(options: {
   }
 
   if (documents.length === 0) {
-    return { status: 'needs_human', reply: null, tokens: Number(embed.usage?.total_tokens || 0) };
+    return {
+      status: 'needs_human',
+      reply: null,
+      tokens: Number(embed.usage?.total_tokens || 0),
+      reason: 'knowledge_missing',
+    };
   }
 
   const context = options.history.map(message => {
@@ -70,10 +76,15 @@ export async function generateGroundedReply(options: {
   ];
   const inputTokenEstimate = Math.ceil(Buffer.byteLength(JSON.stringify(input), 'utf8') / 3) + 150;
   const inputTokens = inputTokenEstimate + Number(embed.usage?.total_tokens || 0);
-  const maxOutputTokens = Math.min(700, options.maxOutputTokens - inputTokens);
+  const maxOutputTokens = Math.min(700, options.maxTotalTokens - inputTokens);
 
   if (maxOutputTokens <= 0) {
-    return { status: 'needs_human', reply: null, tokens: Number(embed.usage?.total_tokens || 0) };
+    return {
+      status: 'needs_human',
+      reply: null,
+      tokens: Number(embed.usage?.total_tokens || 0),
+      reason: 'token_limit',
+    };
   }
 
   const result = await ai.responses.create({
@@ -104,11 +115,11 @@ export async function generateGroundedReply(options: {
     const decision = JSON.parse(result.output_text || '') as GroundedReply;
 
     if (decision.status !== 'answered' || !decision.reply?.trim()) {
-      return { status: 'needs_human', reply: null, tokens };
+      return { status: 'needs_human', reply: null, tokens, reason: 'model_handoff' };
     }
 
     return { status: 'answered', reply: decision.reply.trim(), tokens };
   } catch {
-    return { status: 'needs_human', reply: null, tokens };
+    return { status: 'needs_human', reply: null, tokens, reason: 'invalid_model_response' };
   }
 }

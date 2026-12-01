@@ -8,6 +8,7 @@ import { AIAndCrmPage } from '../features/integrations/AIAndCrmPage';
 import { Knowledge } from '../features/knowledge/KnowledgePage';
 import { MemoryPage } from '../features/memory/MemoryPage';
 import { SettingsPage } from '../features/settings/SettingsPage';
+import { BotActivityPage } from '../features/bot-activity/BotActivityPage';
 import './style.css';
 import './portal-redesign.css';
 import { api } from '../shared/api/client';
@@ -139,6 +140,7 @@ const sectionPaths: Record<string, string> = {
   'AI & CRM': 'ai-crm',
   'Conversation memory': 'memory',
   'Developer API': 'developer-api',
+  'Bot activity': 'bot-activity',
 };
 
 const sectionFromHash = () => {
@@ -285,13 +287,17 @@ export function App() {
   }
   const admin = user.role === 'platform_admin';
   const nav = admin
-    ? [['Overview', LayoutDashboard], ['Tenants', Users], ['Usage', Wallet], [
+    ? [['Overview', LayoutDashboard], ['Tenants', Users], ['Bot activity', Activity], [
+      'Usage',
+      Wallet,
+    ], [
       'Settings',
       Settings,
     ]] as any
     : [
       ['Overview', LayoutDashboard],
       ['Assistant channel', MessageSquare],
+      ['Bot activity', Activity],
       ['Knowledge', BookOpen],
       ['AI & CRM', Plug],
       ['Conversation memory', Activity],
@@ -414,11 +420,15 @@ export function App() {
                 {admin
                   ? section === 'Overview'
                     ? 'Monitor workspace activity and jump to the controls you use most.'
+                    : section === 'Bot activity'
+                    ? 'Inspect assistant requests and delivery outcomes for a workspace.'
                     : section === 'Tenants'
                     ? 'Provision workspaces, manage access, and set tenant budgets.'
                     : section === 'Usage'
                     ? 'Review monthly token and transcription usage across workspaces.'
                     : 'Review runtime services and client API limits for this deployment.'
+                  : section === 'Bot activity'
+                  ? 'See what the assistant generated and what happened to each request.'
                   : section === 'Developer API'
                   ? 'Manage scoped API keys and explore the versioned client API.'
                   : section === 'Assistant channel'
@@ -447,6 +457,8 @@ export function App() {
               ? <AdminOverview tenants={tenants} setSection={setSection} />
               : section === 'Tenants'
               ? <AdminTenantsPage tenants={tenants} refresh={refresh} notice={notice} />
+              : section === 'Bot activity'
+              ? <BotActivityPage admin tenants={tenants} />
               : section === 'Usage'
               ? <AdminUsagePage tenants={tenants} />
               : <AdminSettingsPage />
@@ -475,6 +487,7 @@ export function App() {
                   <AIAndCrmPage setup={setup} refresh={refresh} notice={notice} />
                 )}
                 {section === 'Conversation memory' && <MemoryPage />}
+                {section === 'Bot activity' && <BotActivityPage admin={false} tenants={tenants} />}
                 {section === 'Settings' && (
                   <SettingsPage setup={setup} refresh={refresh} notice={notice} />
                 )}

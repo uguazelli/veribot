@@ -12,6 +12,12 @@ import { ClientApiController } from './client-api.controller';
 import { ClientApiExceptionFilter } from './client-api-exception.filter';
 import { ClientApiService } from './client-api.service';
 import { ClientAssistantService } from './client-assistant.service';
+import { recordActivity, startActivity } from '../bot-activity/activity-recorder';
+
+jest.mock('../bot-activity/activity-recorder', () => ({
+  startActivity: jest.fn(async () => 'paused-activity'),
+  recordActivity: jest.fn(async () => undefined),
+}));
 
 const tenantA = 'a0000000-0000-4000-8000-000000000001';
 const tenantB = 'a0000000-0000-4000-8000-000000000002';
@@ -21,6 +27,7 @@ const pausedKey = 'b0000000-0000-4000-8000-000000000003';
 const rateLimitedKey = 'b0000000-0000-4000-8000-000000000004';
 const scopeKey = 'b0000000-0000-4000-8000-000000000005';
 const assistantKey = 'b0000000-0000-4000-8000-000000000006';
+const pausedAssistantKey = 'b0000000-0000-4000-8000-000000000007';
 const secret = 'A'.repeat(43);
 
 describe('Client API HTTP integration', () => {
@@ -70,6 +77,13 @@ describe('Client API HTTP integration', () => {
       tenantId: tenantA,
       permissions: ['assistant:reply'],
       active: true,
+    }],
+    [`${tenantA}:${pausedAssistantKey}`, {
+      secret,
+      id: pausedAssistantKey,
+      tenantId: tenantA,
+      permissions: ['assistant:reply'],
+      active: false,
     }],
   ]);
 
@@ -283,8 +297,45 @@ describe('Client API HTTP integration', () => {
       reply: 'Our team is available next week.',
     });
     expect(assistant.reply).toHaveBeenCalledWith(
-      { tenantId: tenantA, keyId: assistantKey, permissions: ['assistant:reply'] },
+      {
+        tenantId: tenantA,
+        keyId: assistantKey,
+        permissions: ['assistant:reply'],
+        requestId: response.headers.get('X-Request-ID'),
+      },
       payload,
+    );
+  });
+
+  it('records a paused Direct API request after verifying its key', async () => {
+    const response = await fetch(`${baseUrl}/api/client/v1/assistant/replies`, {
+      method: 'POST',
+      headers: {
+        'X-API-Key': credential(tenantA, pausedAssistantKey),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        conversationId: '3e9f6908-b75d-4d5d-a272-68576f4ad100',
+        messageId: '4e9f6908-b75d-4d5d-a272-68576f4ad101',
+        text: 'Private fixture input',
+      }),
+    });
+
+    expect(response.status).toBe(403);
+    expect(startActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: tenantA,
+        channel: 'direct_api',
+        requestId: response.headers.get('X-Request-ID'),
+      }),
+    );
+    expect(recordActivity).toHaveBeenCalledWith(
+      tenantA,
+      'paused-activity',
+      expect.objectContaining({ status: 'skipped', message: 'The workspace is paused.' }),
+    );
+    expect(JSON.stringify((startActivity as jest.Mock).mock.calls)).not.toContain(
+      'Private fixture input',
     );
   });
 

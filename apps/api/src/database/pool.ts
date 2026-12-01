@@ -20,7 +20,7 @@ export function createDatabaseConnectionString() {
   return url.toString();
 }
 
-export function createDatabasePool() {
+export function createDatabasePool(overrides: Partial<PoolConfig> = {}) {
   const config: PoolConfig = process.env.DB_HOST
     ? {
       host: process.env.DB_HOST,
@@ -31,5 +31,5 @@ export function createDatabasePool() {
     }
     : { connectionString: process.env.DATABASE_URL };
 
-  return new Pool(config);
+  return new Pool({ ...config, ...overrides });
 }

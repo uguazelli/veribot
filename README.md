@@ -39,11 +39,16 @@ Use a Chatwoot user access token to discover accounts and inboxes, and the assig
 - Chatwoot webhook signature validation, duplicate delivery storage, tenant-scoped grounded text replies, per-conversation history, and delayed private summaries.
 - Usage counters and platform token limits in the admin portal.
 - Tenant Developer API page with one-time, permission-scoped API keys, an interactive OpenAPI reference, usage and inbox endpoints, and a synchronous grounded reply endpoint for Direct API callers.
+- Bot activity for tenant admins and platform admins, with reply timelines, Chatwoot delivery outcomes, Direct API cache hits, and sanitized setup errors. Platform-admin access to a detail is audited.
 
 Client API keys expire after 90 days. The defaults are 120 requests per minute per source IP, 60 per key, and 240 per tenant. Set `API_RATE_LIMIT_PEPPER` to a dedicated random secret to protect the hashes used for rate-limit subjects; VeriBot falls back to `JWT_SECRET` when it is blank. Set `TRUST_PROXY_HOPS` to the number of trusted HTTPS proxy hops in front of the API; it defaults to `0` so direct callers cannot spoof the IP used for rate limits.
+
+Open **Bot activity** in the portal to inspect new requests. Activity is kept for at most 30 days, or less if the tenant's retention setting is shorter; it is not backfilled. Generated replies may contain customer information. Recognizable credentials are masked, but the masking is not a guarantee that every secret is detected. An “Accepted by Chatwoot” result confirms Chatwoot accepted the request, while “Delivery unconfirmed” means the conversation should be checked before another send.
 
 ## Pilot limitations
 
 Invitation, password reset, and email-change links are single-use and expire. VeriBot does not email them: platform admins copy and share the links securely. Purging a workspace removes VeriBot records and uploaded knowledge; it does not delete records from external CRM systems or database backups. HubSpot currently uses a private app access token rather than OAuth. Automatic contact and deal creation from qualified conversations, CRM action controls, voice note transcription, monthly audio quota enforcement, and contact-memory deletion are not complete. The Direct API accepts text turns only; the caller is responsible for delivering returned replies to its own channel. Verify supported Chatwoot webhook payloads, account token permissions, and Agent Bot assignment behavior against the pilot instances before enabling live replies.
+
+The default Compose PostgreSQL user is a superuser, which bypasses row-level security. VeriBot also scopes its queries by tenant, but a production deployment should use separate non-superuser, non-`BYPASSRLS` application and worker roles before relying on PostgreSQL row-level security as a second boundary.
 
 For channel setup and reply API behavior, see [the assistant channels spec](docs/specs/assistant-channels-and-portal-redesign.md). The reply endpoint is `POST /api/client/v1/assistant/replies` and requires the `assistant:reply` API key permission.

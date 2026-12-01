@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { ApiKeysModule } from './features/api-keys/api-keys.module';
+import { BotActivityModule } from './features/bot-activity/bot-activity.module';
 import { AuthModule } from './features/auth/auth.module';
 import { ClientApiModule } from './features/client-api/client-api.module';
 import { DeveloperApiDocsModule } from './features/client-api/developer-api-docs.module';
@@ -22,6 +23,7 @@ import { UsageModule } from './features/usage/usage.module';
       signOptions: { expiresIn: '12h' },
     }),
     ApiKeysModule,
+    BotActivityModule,
     AuthModule,
     ClientApiModule,
     DeveloperApiDocsModule,

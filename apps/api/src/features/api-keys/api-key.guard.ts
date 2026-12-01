@@ -5,9 +5,15 @@ import { Request, Response } from 'express';
 import { API_KEY_PERMISSION } from './api-key-permission.decorator';
 import { ApiKeyPermission, ApiKeysService } from './api-keys.service';
 import { ClientApiRateLimitService } from './client-api-rate-limit.service';
+import { recordActivity, startActivity } from '../bot-activity/activity-recorder';
 
 type ClientRequest = Request & {
-  clientApi?: { tenantId: string; keyId: string; permissions: ApiKeyPermission[]; };
+  clientApi?: {
+    tenantId: string;
+    keyId: string;
+    requestId: string;
+    permissions: ApiKeyPermission[];
+  };
   clientApiRequestId?: string;
 };
 
@@ -44,9 +50,34 @@ export class ApiKeyGuard implements CanActivate {
 
     const [, tenantHint, keyId, secret] = parsed;
     const verified = await this.apiKeys.authenticate(tenantHint, keyId, secret);
+    const permission = this.reflector.getAllAndOverride<ApiKeyPermission>(API_KEY_PERMISSION, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
 
     if (!verified) throw this.invalidKey(requestId);
     if (!verified.active) {
+      if (permission === 'assistant:reply' && verified.permissions.includes(permission)) {
+        const activityId = await startActivity({
+          tenantId: verified.tenantId,
+          channel: 'direct_api',
+          correlationKey: requestId,
+          requestId,
+          conversationId: typeof request.body?.conversationId === 'string'
+            ? request.body.conversationId
+            : undefined,
+          messageId: typeof request.body?.messageId === 'string'
+            ? request.body.messageId
+            : undefined,
+        });
+
+        await recordActivity(verified.tenantId, activityId, {
+          key: 'paused',
+          stage: 'validation',
+          status: 'skipped',
+          message: 'The workspace is paused.',
+        });
+      }
       throw new ForbiddenException({
         code: 'tenant_paused',
         message: 'This workspace is paused.',
@@ -70,11 +101,6 @@ export class ApiKeyGuard implements CanActivate {
       response,
     );
 
-    const permission = this.reflector.getAllAndOverride<ApiKeyPermission>(API_KEY_PERMISSION, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
-
     if (permission && !verified.permissions.includes(permission)) {
       throw new ForbiddenException({
         code: 'insufficient_permission',
@@ -87,6 +113,7 @@ export class ApiKeyGuard implements CanActivate {
     request.clientApi = {
       tenantId: verified.tenantId,
       keyId: verified.id,
+      requestId,
       permissions: verified.permissions,
     };
     response.setHeader('X-RateLimit-Limit', String(this.limit('CLIENT_API_KEY_LIMIT', 60)));

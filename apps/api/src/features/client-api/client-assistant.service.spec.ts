@@ -3,9 +3,16 @@ import { DbService } from '../../database/db.service';
 import { ClientApiContext } from './client-api.service';
 import { ClientAssistantService, DirectReplyRequest } from './client-assistant.service';
 import { generateGroundedReply } from '../conversations/reply-generation';
+import { recordActivity } from '../bot-activity/activity-recorder';
 
 jest.mock('../conversations/reply-generation', () => ({
   generateGroundedReply: jest.fn(),
+}));
+jest.mock('../bot-activity/activity-recorder', () => ({
+  startActivity: jest.fn(async () => 'activity-id'),
+  recordActivity: jest.fn(async () => undefined),
+  newActivityKey: jest.fn(() => 'request-id'),
+  handoffMessage: jest.fn(() => 'A person should follow up.'),
 }));
 
 type StoredReply = {
@@ -30,7 +37,12 @@ function createDatabase() {
         query: jest.fn(async (sql: string, values: any[] = []) => {
           if (sql.includes('SELECT active, active_channel, connection_revision')) {
             return {
-              rows: [{ active: true, active_channel: 'direct_api', connection_revision: 3 }],
+              rows: [{
+                active: true,
+                active_channel: 'direct_api',
+                connection_revision: 3,
+                request_token_limit: 2000,
+              }],
               rowCount: 1,
             };
           }
@@ -99,7 +111,7 @@ function createDatabase() {
           }
           if (sql.includes('SELECT monthly_token_limit, request_token_limit')) {
             return {
-              rows: [{ monthly_token_limit: '1000', request_token_limit: 500 }],
+              rows: [{ monthly_token_limit: '20000', request_token_limit: 2000 }],
               rowCount: 1,
             };
           }
@@ -183,6 +195,18 @@ describe('ClientAssistantService', () => {
 
     expect(firstResult).toEqual(replay);
     expect(generateGroundedReply).toHaveBeenCalledTimes(1);
+    expect(generateGroundedReply).toHaveBeenCalledWith(
+      expect.objectContaining({ maxTotalTokens: 2000 }),
+    );
+    expect(recordActivity).toHaveBeenCalledWith(
+      expect.any(String),
+      'activity-id',
+      expect.objectContaining({
+        key: 'cached',
+        status: 'returned',
+        message: expect.stringContaining('previous result'),
+      }),
+    );
     await expect(service.reply(
       context('a0000000-0000-4000-8000-000000000001'),
       { ...first, text: 'Different content' },

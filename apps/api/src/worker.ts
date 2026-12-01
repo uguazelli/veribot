@@ -50,6 +50,12 @@ async function main() {
           [tenant.id],
         );
         await connection.query(
+          `DELETE FROM bot_activities WHERE tenant_id=$1 AND
+            (expires_at <= now() OR created_at + make_interval(days => LEAST(30, GREATEST(1,
+              (SELECT retention_days FROM tenants WHERE id=$1)))) <= now())`,
+          [tenant.id],
+        );
+        await connection.query(
           `DELETE FROM token_reservations
           WHERE tenant_id=$1 AND (expires_at <= now() OR (status <> 'reserved' AND created_at < now() - interval '30 days'))`,
           [tenant.id],

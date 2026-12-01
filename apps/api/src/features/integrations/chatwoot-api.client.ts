@@ -14,6 +14,11 @@ export type ChatwootAgentBot = {
   name: string;
 };
 
+export type ChatwootConversationOwner =
+  | { type: 'agent_bot'; id: string; }
+  | { type: 'human'; }
+  | { type: 'unassigned'; };
+
 export class ChatwootApiError extends Error {
   constructor(readonly status: number, readonly endpoint: string) {
     super(`Chatwoot request failed (${status})`);
@@ -119,6 +124,48 @@ export class ChatwootApiClient {
       id: String(bot.id),
       name: String(bot.name || `Agent Bot ${bot.id}`),
     };
+  }
+
+  async getConversationOwner(
+    baseUrl: string,
+    accountId: string,
+    conversationId: string,
+    inboxId: string | null,
+    userApiToken: string,
+  ): Promise<ChatwootConversationOwner> {
+    const body = await this.get(
+      baseUrl,
+      `/api/v1/accounts/${encodeURIComponent(accountId)}/conversations/${
+        encodeURIComponent(conversationId)
+      }`,
+      userApiToken,
+    );
+
+    if (
+      !body || typeof body !== 'object'
+      || String(body.account_id ?? '') !== accountId
+      || String(body.id ?? '') !== conversationId
+      || (inboxId !== null && String(body.inbox_id ?? '') !== inboxId)
+      || !body.meta || typeof body.meta !== 'object'
+    ) throw new ChatwootInvalidResponseError();
+
+    const { assignee_type: type, assignee } = body.meta;
+
+    if (type === 'User') return { type: 'human' };
+    if (type === undefined || type === null) {
+      if (assignee === undefined || assignee === null) return { type: 'unassigned' };
+      throw new ChatwootInvalidResponseError();
+    }
+
+    if (type !== 'AgentBot' || !assignee || typeof assignee !== 'object') {
+      throw new ChatwootInvalidResponseError();
+    }
+
+    const id = String(assignee.id ?? '').trim();
+
+    if (!/^[1-9]\d*$/.test(id)) throw new ChatwootInvalidResponseError();
+
+    return { type: 'agent_bot', id };
   }
 
   private async get(

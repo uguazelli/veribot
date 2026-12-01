@@ -4,6 +4,7 @@ import { DbService } from '../../database/db.service';
 export interface ClientApiContext {
   tenantId: string;
   keyId: string;
+  requestId?: string;
 }
 
 @Injectable()

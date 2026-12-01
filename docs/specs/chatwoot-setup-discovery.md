@@ -31,6 +31,7 @@ The previous setup asked users to find and type the Chatwoot account ID and Agen
 - Keep tenant scope, account scope, signed raw-body webhook verification, delivery deduplication, connection revision, selected inbox, and human-takeover checks intact.
 - In Agent Bot callback mode, fail closed if the Agent Bot token is missing; do not silently use the user token for a public reply.
 - Do not treat a successful discovery as proof that the entered Agent Bot token belongs to the discovered bot. The portal explains that the same assigned bot's token is required; a real test reply is still required before production use.
+- The worker verifies that this configured bot owns each conversation before generating and immediately before sending. Human ownership, a different bot, an unassigned conversation, and an unverifiable response all prevent a public reply. Older Chatwoot responses without an identifiable assignee type must be upgraded or corrected before the worker will answer.
 
 ## Implementation
 
@@ -77,4 +78,4 @@ Live verification requires the pilot Chatwoot credentials and test inbox. Do not
 
 ## Status
 
-Implementation is on `feat/chatwoot-setup-discovery` and the development containers have been rebuilt. Saving credentials through the updated portal, live callback delivery, test reply identity, duplicate delivery, and legacy migration checks remain pending.
+Implemented and running in the development containers. A subsequent pilot message reached VeriBot and its reply was accepted by Chatwoot. The remaining portal credential, reply identity, duplicate delivery, human takeover, and legacy migration checks are recorded above.

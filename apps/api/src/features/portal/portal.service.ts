@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { extname } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -8,6 +8,8 @@ import { decryptSecret, encryptSecret } from '../../database/secret-box';
 import { ChatwootApiClient, ChatwootApiError, ChatwootEndpointUnsupportedError, ChatwootInvalidResponseError, ChatwootNetworkError } from '../integrations/chatwoot-api.client';
 import { Session } from '../auth/auth';
 import { getChatwootWebhookUrl } from './chatwoot-webhook-url';
+import { getChatwootConversationScope, getChatwootMessage, isPublicIncomingMessage } from '../conversations/conversation-context';
+import { activityCorrelation, recordActivity, startActivity } from '../bot-activity/activity-recorder';
 
 @Injectable()
 export class PortalService {
@@ -733,94 +735,155 @@ export class PortalService {
     payload: any,
   ) {
     const seconds = Number(timestamp);
+    const scope = getChatwootConversationScope(tenantId, payload);
+    const incoming = scope && isPublicIncomingMessage(getChatwootMessage(payload))
+      && (!payload.event || payload.event === 'message_created');
 
     if (!seconds || Math.abs(Date.now() / 1000 - seconds) > 300) {
       throw new UnauthorizedException('Stale webhook');
     }
-    const result = await this.db.tenant(tenantId, async c => {
-      const row = (await c.query(
-        "SELECT encrypted_secret FROM integrations WHERE tenant_id=$1 AND provider='chatwoot' AND encrypted_secret IS NOT NULL",
-        [tenantId],
-      )).rows[0];
+    let activityId: string | null = null;
+    const startWebhookActivity = () =>
+      incoming && scope
+        ? startActivity({
+          tenantId,
+          channel: 'chatwoot',
+          correlationKey: activityCorrelation(
+            scope.accountId,
+            scope.conversationId,
+            scope.messageId,
+          ),
+          accountId: scope.accountId,
+          conversationId: scope.conversationId,
+          messageId: scope.messageId,
+          inboxId: scope.inboxId,
+        })
+        : Promise.resolve(null);
+    let result: { queued: boolean; duplicate: boolean; inactive?: boolean; };
 
-      if (!row) throw new UnauthorizedException('Chatwoot is not configured');
-      let secret: string;
+    try {
+      result = await this.db.tenant(tenantId, async c => {
+        const row = (await c.query(
+          "SELECT encrypted_secret FROM integrations WHERE tenant_id=$1 AND provider='chatwoot' AND encrypted_secret IS NOT NULL",
+          [tenantId],
+        )).rows[0];
 
-      try {
-        secret = JSON.parse(this.decrypt(row.encrypted_secret)).webhookSecret;
-      } catch {
-        throw new UnauthorizedException('Invalid webhook secret');
-      }
-      const expected = `sha256=${
-        createHmac('sha256', secret).update(`${timestamp}.`).update(raw).digest('hex')
-      }`;
+        if (!row) throw new UnauthorizedException('Chatwoot is not configured');
+        let secret: string;
 
-      if (
-        signature.length !== expected.length
-        || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
-      ) throw new UnauthorizedException('Invalid webhook signature');
-      const tenant = (await c.query(
-        `SELECT active,active_channel,connection_revision,summary_idle_minutes
+        try {
+          secret = JSON.parse(this.decrypt(row.encrypted_secret)).webhookSecret;
+        } catch {
+          throw new UnauthorizedException('Invalid webhook secret');
+        }
+        const expected = `sha256=${
+          createHmac('sha256', secret).update(`${timestamp}.`).update(raw).digest('hex')
+        }`;
+
+        if (
+          signature.length !== expected.length
+          || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+        ) throw new UnauthorizedException('Invalid webhook signature');
+        const tenant = (await c.query(
+          `SELECT active,active_channel,connection_revision,summary_idle_minutes
         FROM tenants WHERE id=$1`,
-        [tenantId],
-      )).rows[0];
+          [tenantId],
+        )).rows[0];
 
-      if (!tenant?.active || tenant.active_channel !== 'chatwoot') {
-        return {
-          queued: false,
-          duplicate: false,
-          inactive: true,
-          connectionRevision: Number(tenant?.connection_revision || 0),
-          summaryIdleMinutes: Number(tenant?.summary_idle_minutes) || 15,
-        };
-      }
+        if (!tenant?.active || tenant.active_channel !== 'chatwoot') {
+          activityId = await startWebhookActivity();
+          return {
+            queued: false,
+            duplicate: false,
+            inactive: true,
+          };
+        }
 
-      const eventId = `${tenantId}:${
-        delivery
-        || `${payload?.conversation?.id || payload?.conversation_id}:${
-          payload?.message?.id || payload?.id
-        }`
-      }`;
-      const result = await c.query(
-        'INSERT INTO webhook_events(tenant_id,delivery_id,payload) VALUES($1,$2,$3) ON CONFLICT(delivery_id) DO NOTHING RETURNING id',
-        [tenantId, eventId, JSON.stringify(payload)],
-      );
+        const eventId = incoming && scope
+          ? `${tenantId}:message:${
+            activityCorrelation(scope.accountId, scope.conversationId, scope.messageId)
+          }`
+          : `${tenantId}:${
+            delivery
+            || `${payload?.conversation?.id || payload?.conversation_id}:${
+              payload?.message?.id || payload?.id
+            }`
+          }`;
+        const inserted = await c.query(
+          'INSERT INTO webhook_events(tenant_id,delivery_id,payload) VALUES($1,$2,$3) ON CONFLICT(delivery_id) DO NOTHING RETURNING id',
+          [tenantId, eventId, JSON.stringify(payload)],
+        );
 
-      return {
-        queued: Boolean(result.rowCount),
-        duplicate: !result.rowCount,
-        connectionRevision: Number(tenant.connection_revision),
-        summaryIdleMinutes: Number(tenant.summary_idle_minutes) || 15,
-      };
-    });
+        if (!inserted.rowCount) return { queued: false, duplicate: true };
 
-    if (result.queued) {
-      const { PgBoss } = await import('pg-boss');
-      const boss = new PgBoss({ connectionString: createDatabaseConnectionString() });
+        activityId = await startWebhookActivity();
+        const { PgBoss } = await import('pg-boss');
+        const boss = new PgBoss({ connectionString: createDatabaseConnectionString() });
 
-      await boss.start();
-      await boss.createQueue('chatwoot-message');
-      await boss.createQueue('idle-summary');
-      const jobData = {
-        tenantId,
-        payload,
-        connectionRevision: result.connectionRevision,
-      };
+        try {
+          await boss.start();
+          await boss.createQueue('chatwoot-message');
+          await boss.createQueue('idle-summary');
+          const jobData = {
+            tenantId,
+            payload,
+            connectionRevision: Number(tenant.connection_revision),
+            activityId,
+          };
+          const transactionDb = {
+            executeSql: (sql: string, values?: unknown[]) => c.query(sql, values),
+          };
 
-      await boss.send('chatwoot-message', jobData, {
-        singletonKey: `${tenantId}:${delivery || `${payload?.conversation?.id}:${payload?.id}`}`,
+          await boss.send('chatwoot-message', jobData, {
+            db: transactionDb,
+            singletonKey: incoming && scope
+              ? `${tenantId}:${
+                activityCorrelation(scope.accountId, scope.conversationId, scope.messageId)
+              }`
+              : `${tenantId}:${delivery || `${payload?.conversation?.id}:${payload?.id}`}`,
+          });
+          const message = payload?.message || payload;
+
+          if (!message?.private) {
+            await boss.send('idle-summary', jobData, {
+              db: transactionDb,
+              startAfter: `${Number(tenant.summary_idle_minutes) || 15} minutes`,
+              singletonKey: `idle:${tenantId}:${
+                payload?.conversation?.id || payload?.conversation_id
+              }:${message?.id || Date.now()}`,
+            });
+          }
+        } finally {
+          await boss.stop();
+        }
+
+        return { queued: true, duplicate: false };
       });
-      const message = payload?.message || payload;
+    } catch (error) {
+      await recordActivity(tenantId, activityId, {
+        key: 'queue-failed',
+        stage: 'queue',
+        status: 'failed',
+        message: 'Could not queue the request for processing. A subsequent delivery can retry.',
+      });
+      if (error instanceof HttpException) throw error;
+      throw new ServiceUnavailableException('Could not queue this webhook. Try again.');
+    }
 
-      if (!message?.private) {
-        await boss.send('idle-summary', jobData, {
-          startAfter: `${result.summaryIdleMinutes} minutes`,
-          singletonKey: `idle:${tenantId}:${
-            payload?.conversation?.id || payload?.conversation_id
-          }:${message?.id || Date.now()}`,
-        });
-      }
-      await boss.stop();
+    if (result.inactive) {
+      await recordActivity(tenantId, activityId, {
+        key: 'inactive',
+        stage: 'validation',
+        status: 'skipped',
+        message: 'The workspace or Chatwoot assistant channel is paused.',
+      });
+    } else if (result.queued) {
+      await recordActivity(tenantId, activityId, {
+        key: 'queued',
+        stage: 'queue',
+        status: 'queued',
+        message: 'Queued for the assistant worker.',
+      });
     }
     return {
       accepted: true,
