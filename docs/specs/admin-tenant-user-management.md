@@ -59,7 +59,7 @@ Platform admins can currently provision tenants and pause or resume them, but ca
 - [x] Password reset, confirmed email change, suspension/reactivation, archive, and restore update session versions; archived tenant sessions are rejected.
 - [ ] Restore and purge have not been exercised with real pending conversation/indexing jobs or uploads. Purge currently cancels queued work but does not hard-delete canceled pg-boss rows and payloads.
 - [x] Lifecycle audit records are written without credentials or one-time links; admin screens show user, archive, and purge states.
-- [ ] Public link flows and admin pages still need authenticated desktop/mobile and keyboard review. The public hostname currently redirects to Cloudflare Access.
+- [ ] Public link flows and admin pages still need authenticated desktop/mobile and keyboard review. The public hostname now opens VeriBot without a separate Cloudflare Access sign-in.
 
 ## Verification
 
@@ -82,4 +82,4 @@ Implemented on `feat/admin-tenant-user-management`:
 
 Verified: repository lint and API/web builds pass; 26 API tests pass; changed TypeScript files pass targeted dprint checks; migrations `004`–`006` applied to the local Compose database; API, worker, and portal containers start; local portal and API health both return HTTP 200. A temporary local workspace with two admins passed the end-to-end invitation, password reset replay rejection, email change, last-admin guard, session revocation, archive/restore, and background purge flow; the temporary workspace was removed.
 
-Still requires manual acceptance with two concurrently configured tenants, purge while real conversation/indexing jobs and uploaded knowledge are queued, and a browser review of mobile and keyboard behavior. Repository-wide `npm run format:check` could not download the configured plugin because the sandbox has no DNS/network access. The public portal hostname currently redirects to Cloudflare Access, so the public route has not been reviewed in an authenticated browser session.
+Still requires manual acceptance with two concurrently configured tenants, purge while real conversation/indexing jobs and uploaded knowledge are queued, and a browser review of mobile and keyboard behavior. Repository-wide `npm run format:check` could not download the configured plugin during this review because the sandbox had no DNS/network access. On 2026-12-01, the public portal was changed to open without Cloudflare Access sign-in; its authenticated admin flows still need review.

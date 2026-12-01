@@ -27,7 +27,9 @@ Set `CHATWOOT_WEBHOOK_PUBLIC_ORIGIN=https://dev-veribot-webhooks.veridatapro.com
 
 Publish `dev-veribot.veridatapro.com` to `http://veribot:80` and `dev-veribot-webhooks.veridatapro.com` to `http://veribot:8081`. The webhook route must accept requests without an Access browser challenge. Configure the Agent Bot callback URL shown in VeriBot and assign that bot to the selected inboxes. Do not configure an account webhook for the same `message_created` event.
 
-The existing `cloudflare` container must be attached to `veribot.network`. If it is recreated and is no longer attached, run `docker network connect veribot.network cloudflare` after the container starts. Cloudflare's tunnel routes use the `veribot` web alias and continue to route Chatwoot to `http://chatwoot:3000`.
+The development portal uses a Cloudflare Access bypass, so visitors reach VeriBot's own sign-in without a separate owner-only login. The previous owner-only policy remains available for rollback; bypassed requests are not enforced or logged by Cloudflare Access.
+
+The existing `cloudflare_tunnel` container must be attached to `veribot.network`. If it is recreated and is no longer attached, run `docker network connect veribot.network cloudflare_tunnel` after the container starts. Cloudflare's tunnel routes use the `veribot` web alias and continue to route Chatwoot to `http://chatwoot:3000`.
 
 Use a Chatwoot user access token to discover accounts and inboxes, and the assigned Agent Bot access token to send public replies. Existing account-webhook connections need a pause-and-migrate step before changing the saved webhook secret.
 
